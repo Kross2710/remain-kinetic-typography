@@ -5,6 +5,7 @@ import {moveCue,snapTime,trimCue,rulerTicks,visibleCues} from '../timeline.mjs';
 import {useWaveform} from './useWaveform';
 import {VideoClipControls,VideoLane,type VideoEdits} from './VideoLane';
 import {LyricBlockLane} from './LyricBlockLane';
+import {BackgroundEffectLane,BackgroundEffectPalette,type BackgroundEffectDrop,type BackgroundEffectEdits} from './BackgroundEffectLane';
 import {clipSpans} from '../video-track.mjs';
 
 type MediaClip={name:string;seconds:number;src?:string};
@@ -13,11 +14,17 @@ type Props={
   viewport:RefObject<HTMLDivElement|null>; viewportWidth:number; view:View;
   length:number; frame:number; cues:Cue[]; allCues:Cue[]; liveLine:number; selectedLine:number|null; snapEnabled:boolean;
   video:MediaClip|null; audio:MediaClip|null; videoEdits?:VideoEdits; lyricBlockEditing?:boolean;
+  backgroundEffectEdits?:BackgroundEffectEdits;
   onScroll:(x:number)=>void; onSeek:(frame:number)=>void; onPickCue:(index:number,timelineFrame?:number)=>void; onCommit:(cues:Cue[])=>void;
 };
 
-export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,allCues,liveLine,selectedLine,snapEnabled,video,audio,videoEdits,lyricBlockEditing=false,onScroll,onSeek,onPickCue,onCommit}:Props) {
+export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,allCues,liveLine,selectedLine,snapEnabled,video,audio,videoEdits,lyricBlockEditing=false,backgroundEffectEdits,onScroll,onSeek,onPickCue,onCommit}:Props) {
   const duration=length/FPS;
+  const effectLane=useRef<HTMLDivElement>(null);
+  const [effectSelection,setEffectSelection]=useState<string>();
+  const [effectDrop,setEffectDrop]=useState<BackgroundEffectDrop|null>(null);
+  const selectedEffect=backgroundEffectEdits?.effects.find(effect=>effect.id===effectSelection&&effect.startFrame<length);
+  const effectTrackProps={lane:effectLane,viewport,view,length,selected:selectedEffect};
   const [preview,setPreview]=useState<Cue[]|null>(null);
   const [videoSelection,setVideoSelection]=useState<string>();
   const videoClips=videoEdits?.clips;
@@ -124,7 +131,7 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
   </div>;
 
   return <><div className="timeline-grid">
-    <div className="timeline-labels" aria-hidden="true"><span>Thời gian</span><span>Video</span><span>Nhạc</span><span>Lời</span></div>
+    <div className="timeline-labels" aria-hidden="true"><span>Thời gian</span><span>Video</span><span>Nhạc</span><span>Lời</span>{backgroundEffectEdits && <span className="background-effect-label">Hiệu ứng</span>}</div>
     <input id="timeline" aria-label="Vị trí timeline" aria-valuetext={`${(frame/FPS).toFixed(2)} giây`} type="range" min={0} max={length-1} step={1} value={frame} onChange={e=>onSeek(Number(e.target.value))}/>
     <div className="timeline-viewport" ref={viewport} role="region" aria-label="Thước thời gian và các làn"
       aria-description={lyricBlockEditing?'Dùng Home hoặc End để tới khối lời đầu hoặc cuối. Trên khối lời, trái/phải chuyển khối, Enter tua, Shift+trái/phải dời một khung. Trên tay nắm, trái/phải chỉnh một khung.':'Dùng Home hoặc End để tới đoạn lời đầu hoặc cuối. Trên dòng lời, trái/phải chuyển dòng, Enter tua, Shift+trái/phải dời dòng một khung, Alt+Shift+trái/phải sửa ranh giới phải.'} tabIndex={0}
@@ -170,11 +177,13 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
               </button>;
             })}
           </div>}
+          {backgroundEffectEdits && <BackgroundEffectLane {...effectTrackProps} edits={backgroundEffectEdits} drop={effectDrop} onSelect={setEffectSelection}/>}
         </div>
         <div className="timeline-playhead" aria-hidden="true" style={{left:timeToX(frame/FPS,view)}}/>
       </div>
     </div>
   </div>
+    {backgroundEffectEdits && <BackgroundEffectPalette {...effectTrackProps} edits={backgroundEffectEdits} frame={frame} onDropPreview={setEffectDrop}/>}
     {videoEdits && selectedVideo && <VideoClipControls edits={videoEdits} clip={selectedVideo} frame={frame} onSelect={setVideoSelection}/>}
   </>;
 }

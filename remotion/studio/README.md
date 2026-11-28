@@ -35,6 +35,12 @@ Mở `http://127.0.0.1:4317`. Chọn nhạc, dán lời (mỗi câu một dòng)
 
 Bấm hoặc kéo trực tiếp chữ đang hiện trên preview để tạm dừng và căn dòng. Chọn block trên timeline cũng mở tay nắm trên preview. Kéo thân block để dời dòng cùng nhịp karaoke; kéo mép trái/phải để cắt riêng khung hiển thị và kéo trả lại để hiện đúng mốc đã canh. Hai thao tác không đẩy dòng bên cạnh. Có thể để trống; lời cùng loại không chồng lên nhau, nhưng chữ theo bài hát và chữ bám cảnh có thể hiện cùng lúc. Web Match vẫn dùng cách căn timing cũ.
 
+## Hiệu ứng nền trên timeline
+
+Kéo **Tối nền** hoặc **Không khí Whisper** vào làn **Hiệu ứng** để đặt đúng đoạn; bấm tên hiệu ứng để thêm tại đầu phát. Kéo thân block để dời, kéo hai mép để cắt. Hiệu ứng nền chạy độc lập với lời và không đổi mốc karaoke. Hai loại hiệu ứng có thể dùng cùng lúc.
+
+Project cũ giữ nền tự động đến khi bạn thêm block nền đầu tiên hoặc chọn **Tắt nền tự động**. Sau đó chỉ các block trên làn Hiệu ứng quyết định nền. **Hoàn tác** khôi phục lựa chọn trước đó. Dự án video mới mặc định không có filter nền tự động.
+
 ## Phối cảnh từng dòng
 
 Chọn dòng → **Hiệu ứng → Căn phối cảnh dòng**. Preview tạm dừng; kéo dấu giữa để dời chữ, tay nắm xoay để xoay, hoặc kéo từng góc. Khung tự cắt bị từ chối. **Đặt lại phối cảnh** chỉ đặt lại dòng đang chọn. Đổi ngang/dọc giữ tọa độ và hiện nhắc kiểm tra lại.

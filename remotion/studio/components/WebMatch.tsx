@@ -4,8 +4,8 @@ import {AbsoluteFill,Html5Audio,OffthreadVideo,Sequence,useCurrentFrame,useDelay
 import {bootWebMatch,webMatchDocument} from '../web-match';
 import type {SceneProps} from '../Scene';
 
-export function WebMatch({project,audioSrc,videoSrc,trackVisible,hasTrackMedia,trackLayer}:SceneProps & {
-  trackVisible:boolean;hasTrackMedia:boolean;trackLayer:ReactNode;
+export function WebMatch({project,audioSrc,videoSrc,trackVisible,hasTrackMedia,trackLayer,backgroundLayer}:SceneProps & {
+  trackVisible:boolean;hasTrackMedia:boolean;trackLayer:ReactNode;backgroundLayer?:ReactNode;
 }){
   const frame=useCurrentFrame();
   const {width,height,fps}=useVideoConfig();
@@ -76,6 +76,11 @@ export function WebMatch({project,audioSrc,videoSrc,trackVisible,hasTrackMedia,t
       <OffthreadVideo className="bgvideo" src={videoSrc} muted={Boolean(audioSrc)} pauseWhenBuffering />
     </Sequence>,media)}
     {media && hasTrackMedia && createPortal(trackLayer,media)}
+    {media && backgroundLayer!==undefined && createPortal(<>
+      {/* Replace the global scrim, not the preset's backdrop or local lyric halo. */}
+      <style>{'.scrim{display:none!important}'}</style>
+      <AbsoluteFill style={{zIndex:2,pointerEvents:'none'}}>{backgroundLayer}</AbsoluteFill>
+    </>,media)}
     {audioSrc && <Html5Audio src={audioSrc}/>}
     {failure && <div role="alert" style={{color:'white',padding:16}}>{failure}</div>}
   </AbsoluteFill>;

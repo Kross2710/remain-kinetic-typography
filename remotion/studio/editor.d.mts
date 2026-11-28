@@ -1,7 +1,8 @@
 import type {Cue, Project, RenderRange} from './project.mjs';
 import type {VideoClip} from './video-track.mjs';
+import type {BackgroundEffect} from './background-effects.mjs';
 
-type EditorSnapshot = {cues:Cue[]; videoTrack?:VideoClip[]};
+type EditorSnapshot = {cues:Cue[]; videoTrack?:VideoClip[]; backgroundEffects?:BackgroundEffect[]};
 export type EditorState = EditorSnapshot & {past:EditorSnapshot[]; future:EditorSnapshot[]};
 export type EditorAction = ({type:'commit'} & EditorSnapshot) | {type:'undo'} | {type:'redo'} | ({type:'reset'} & EditorSnapshot);
 export type View = {pxPerSec:number; scrollX:number};
@@ -13,7 +14,7 @@ export const MAX_PX_PER_SEC:number;
 export const PROJECT_FILE_VERSION:number;
 export const MAX_PROJECT_FILE_BYTES:number;
 
-export function createEditor(cues:Cue[], videoTrack?:VideoClip[]):EditorState;
+export function createEditor(cues:Cue[], videoTrack?:VideoClip[], backgroundEffects?:BackgroundEffect[]):EditorState;
 export function editorReducer(state:EditorState, action:EditorAction):EditorState;
 export function canUndo(state:EditorState):boolean;
 export function canRedo(state:EditorState):boolean;

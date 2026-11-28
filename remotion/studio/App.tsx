@@ -13,6 +13,7 @@ import {Tabs,TabsContent,TabsList,TabsTrigger} from '@/components/ui/tabs';
 import {LyricSyncPanel} from '@/components/LyricSyncPanel';
 import {EffectsPanel} from '@/components/EffectsPanel';
 import {TimelineTracks} from '@/components/TimelineTracks';
+import {validateBackgroundEffects,type BackgroundEffect,type BackgroundEffectKind} from './background-effects.mjs';
 import {splitCue} from './timeline.mjs';
 import {MAX_SECTIONS,PRESETS,PRESET_LABELS,type Effect,type MotionId,type SectionKind,type SongSection} from './effects.mjs';
 import {canRedo,canUndo,clampView,contentWidth,createEditor,createView,cuesToLrc,editorReducer,MAX_PROJECT_FILE_BYTES,parseProjectFile,serializeProject,xToTime,zoomView,type EditorAction,type EditorState,type View} from './editor.mjs';
@@ -92,6 +93,7 @@ export default function Studio() {
   const [inspectorTab,setInspectorTab]=useState('sync');
   const [{editor,sources},edit]=useReducer(studioEdit,demoCues,(cues):StudioEditState=>({editor:createEditor(cues),sources:{}}));
   const cues=editor.cues;
+  const backgroundEffects=editor.backgroundEffects;
   const [selection,select]=useState<[number,number]|null>([0,0]);
   const [following,setFollowing]=useState(true);
   const [frame,setFrame]=useState(0);
@@ -149,7 +151,7 @@ export default function Studio() {
   const aspectNeedsReview=cues.some(line=>line.perspective&&line.perspective.aspect!==editAspect);
   const spans=useMemo(()=>clipSpans(videoTrack ?? []),[videoTrack]);
   const visibleCues=useMemo(()=>clipCues(cues,duration),[cues,duration]);
-  const project=useMemo(()=>({width:wide?1280:720,height:wide?720:1280,durationInFrames:length,cues:visibleCues,videoDurationInFrames:videoMode?undefined:videoLength,videoTrack,effect,sections:sections.filter(s=>s.start<duration),showSections}),[wide,length,visibleCues,videoMode,videoLength,videoTrack,effect,sections,duration,showSections]);
+  const project=useMemo(()=>({width:wide?1280:720,height:wide?720:1280,durationInFrames:length,cues:visibleCues,videoDurationInFrames:videoMode?undefined:videoLength,videoTrack,backgroundEffects,effect,sections:sections.filter(s=>s.start<duration),showSections}),[wide,length,visibleCues,videoMode,videoLength,videoTrack,backgroundEffects,effect,sections,duration,showSections]);
   const previewProject=useMemo(()=>{
     const source=videoMode||(effect.preset!=='web-match'&&cues.some(line=>line.timing))?cues:visibleCues;
     const edited=perspectiveDraft&&perspectiveLine!==null?source.map((line,index)=>index===perspectiveLine?{...line,perspective:{corners:perspectiveDraft,aspect:editAspect}}:line):source;
@@ -552,6 +554,31 @@ export default function Studio() {
     if(!emphasisWord)return;
     edit({type:'commit',cues:cues.map((c,i)=>i!==line?c:{...c,words:c.words.map((w,j)=>j!==emphasisIndex?w:{...w,emphasis:!w.emphasis})})});
   }
+  function commitBackground(effects:BackgroundEffect[]) {
+    try {
+      edit({type:'commit',cues:currentEdit.current.cues,backgroundEffects:validateBackgroundEffects(effects)});
+      setError('');
+    } catch(error){setError(errText(error));}
+  }
+  function addBackground(kind:BackgroundEffectKind,from:number) {
+    const startFrame=Math.max(0,Math.min(length-1,Math.round(from)));
+    const effects=backgroundEffects ?? [];
+    const next=effects.filter(item=>item.kind===kind&&item.startFrame>startFrame).reduce((frame,item)=>Math.min(frame,item.startFrame),length);
+    const endFrame=Math.min(next,startFrame+3*FPS);
+    if(effects.some(item=>item.kind===kind&&item.startFrame<=startFrame&&startFrame<item.endFrame)) {
+      setError('Hiệu ứng này đã có tại vị trí đã chọn.');return;
+    }
+    commitBackground([...effects,{id:createClipId(),kind,startFrame,endFrame}]);
+  }
+  function updateBackground(id:string,startFrame:number,endFrame:number) {
+    if(!backgroundEffects)return;
+    const target=backgroundEffects.find(item=>item.id===id);
+    if(!target||(target.startFrame===startFrame&&target.endFrame===endFrame))return;
+    if(backgroundEffects.some(item=>item.id!==id&&item.kind===target.kind&&item.startFrame<endFrame&&startFrame<item.endFrame)) {
+      setError('Hai đoạn của cùng một hiệu ứng không thể chồng nhau.');return;
+    }
+    commitBackground(backgroundEffects.map(item=>item.id===id?{...item,startFrame,endFrame}:item));
+  }
   function addSection(kind:SectionKind) {
     const start=(player.current?.getCurrentFrame() ?? frame)/FPS;
     setSections(previous=>{
@@ -592,7 +619,7 @@ export default function Studio() {
       }
       setExpectedMedia(loaded.media);
       setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
-      edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack});
+      edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack,backgroundEffects:loaded.backgroundEffects});
       setDraft(cuesToLrc(loaded.cues));
       setWide(loaded.width===1280);
       setEffect(loaded.effect ?? PRESETS.classic);
@@ -703,7 +730,7 @@ export default function Studio() {
     setExpectedMedia(loaded.media);
     setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
     const sources=Object.fromEntries(Object.entries(snapshot.clips).map(([id,entry])=>[id,restoreMedia(entry)]));
-    edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack,sources});
+    edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack,backgroundEffects:loaded.backgroundEffects,sources});
     setDraft(cuesToLrc(loaded.cues));
     setWide(loaded.width===1280);
     setEffect(loaded.effect ?? PRESETS.classic);
@@ -756,7 +783,7 @@ export default function Studio() {
     closePerspective();
     forgetJobId();
     setSessionSavedAt(null);setSessionQuota(false);
-    edit({type:'reset',cues:mode==='video'?[]:demoCues,videoTrack:mode==='video'?[]:undefined,sources:{}});
+    edit({type:'reset',cues:mode==='video'?[]:demoCues,videoTrack:mode==='video'?[]:undefined,backgroundEffects:mode==='video'?[]:undefined,sources:{}});
     setDraft(mode==='video'?'':sample);setWide(false);setEffect(mode==='video'?PRESETS.classic:PRESETS.whisper);setSections([]);setShowSections(false);
     setRenderMode('all');setRangeStart('0');setRangeEnd(null);
     removeMedia('audio');removeMedia('video');
@@ -956,7 +983,8 @@ export default function Studio() {
         <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1.4)} aria-label="Phóng to timeline" title="Phóng to (+)">+</Button>
         <Button type="button" variant="outline" size="sm" onClick={()=>fitTimeline()} title="Vừa khung (F)">Vừa khung</Button>
         <span className="subtle">{seconds(time)} / {seconds(duration)} · {FPS} fps</span></div></div>
-      <TimelineTracks viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
+      {effect.preset!=='web-match'&&backgroundEffects===undefined&&<div className="flex items-center gap-2"><span className="hint">Project này đang giữ nền tự động cũ. Thêm hiệu ứng lên timeline để chỉnh riêng.</span><Button type="button" variant="outline" size="sm" onClick={()=>commitBackground([])}>Tắt nền tự động</Button></div>}
+      <TimelineTracks backgroundEffectEdits={effect.preset!=='web-match'?{effects:backgroundEffects ?? [],onAdd:addBackground,onUpdate:updateBackground,onDelete:id=>commitBackground((backgroundEffects ?? []).filter(item=>item.id!==id))}:undefined} viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
         lyricBlockEditing={effect.preset!=='web-match'} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
         video={video ? {name:video.file.name,seconds:(videoLength ?? 0)/FPS}:missingLegacyVideo&&videoLength?{name:`Thiếu media: ${expectedMedia.video}`,seconds:videoLength/FPS}:null} audio={audio && {name:audio.file.name,seconds:audio.seconds,src:audio.src}}
         videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}

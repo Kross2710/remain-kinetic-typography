@@ -6,17 +6,18 @@ import {SongChrome} from './components/SongChrome';
 import {WhisperAtmosphere,WhisperLine,WhisperPast} from './components/Whisper';
 import {WebMatch} from './components/WebMatch';
 import {composeWebText} from './components/SharedTextMotion';
-import {SharedLyricFlow} from './components/SharedLyricFlow';
+import {SharedLyricFlow,type TimedFlowRow} from './components/SharedLyricFlow';
 import {PreviewLyric,type LyricPicking} from './components/PreviewLyric';
 import {VideoTrack,useVideoTrack} from './components/VideoTrack';
 import {activeSceneCues} from './lyric-attachment.mjs';
-import {activeSongCue} from './lyric-blocks.mjs';
+import {activeSongCue,lyricBlocks} from './lyric-blocks.mjs';
 import {perspectiveMatrix3d,type PerspectiveCorners} from './perspective.mjs';
 import {firstWhisperFrame,whisperStack} from './whisper.mjs';
 
 export type SceneProps = {project:Project; audioSrc:string|null; videoSrc:string|null; videoSources?:Record<string,string>} & LyricPicking;
 const cover={width:'100%',height:'100%',objectFit:'cover'} as const;
 const lyricGrid={position:'absolute',inset:0,display:'grid',placeItems:'center',pointerEvents:'none'} as const;
+const lyricShade={pointerEvents:'none',background:'linear-gradient(transparent, #100a1066, transparent)'} as const;
 const smooth=(x:number)=>{const p=Math.max(0,Math.min(1,x));return p*p*(3-2*p);};
 const lyricPlane={left:.06,top:.37,right:.94,bottom:.63};
 
@@ -67,20 +68,26 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   const trackVisible=entries.some(({startFrame,endFrame})=>frame>=startFrame && frame<endFrame);
   const songCues=useMemo(()=>project.cues.some(cue=>cue.attachment) ? project.cues.filter(cue=>!cue.attachment) : project.cues,[project.cues]);
   const explicitSongTiming=useMemo(()=>songCues.some(cue=>cue.timing),[songCues]);
+  const flow=project.effect?.preset!=='web-match' && project.effect?.motion?.flow===true;
+  const timedFlow=useMemo(():TimedFlowRow[] | undefined=>explicitSongTiming && flow
+    ? lyricBlocks(songCues,undefined,project.durationInFrames).map(({index,startFrame,endFrame})=>
+      ({index,startFrame,endFrame,offsetFrames:songCues[index].timing?.offsetFrames ?? 0}))
+    : undefined,[explicitSongTiming,flow,project.durationInFrames,songCues]);
+  const background=project.backgroundEffects?.filter(effect=>frame>=effect.startFrame && frame<effect.endFrame).map(({id,kind})=>
+    kind==='lyric-shade' ? <AbsoluteFill key={id} style={lyricShade}/> : <WhisperAtmosphere key={id} frame={frame} time={t}/>);
   if(project.effect?.preset==='web-match')return <WebMatch project={project} audioSrc={audioSrc} videoSrc={legacyVideo}
-    trackVisible={trackVisible} hasTrackMedia={entries.length>0} trackLayer={<VideoTrack entries={entries} className="bgvideo"/>}/>;
-  const line=explicitSongTiming ? -1 : activeAt(songCues,t)[0];
+    trackVisible={trackVisible} hasTrackMedia={entries.length>0} trackLayer={<VideoTrack entries={entries} className="bgvideo"/>} backgroundLayer={background}/>;
   const timedSong=explicitSongTiming ? activeSongCue(project.cues,frame,fps) : null;
-  const cue=timedSong?.cue ?? songCues[line];
+  const line=explicitSongTiming ? (timedSong?songCues.indexOf(timedSong.cue):-1) : activeAt(songCues,t)[0];
+  const cue=songCues[line];
   const sceneCues=project.videoTrack && songCues!==project.cues
     ? activeSceneCues(project.cues,project.videoTrack,frame,fps).filter(item=>item.cue.attachment) : [];
   const hasLyric=Boolean(cue)||sceneCues.length>0;
+  const implicitBackground=project.backgroundEffects===undefined;
   const effect=cue?.effect ?? project.effect ?? PRESETS.classic;
   const projectWhisper=project.effect?.preset==='whisper';
   const whisper=projectWhisper;
   const scale=Math.min(width,height);
-  // Legacy history is based on cue starts, not the explicit block intervals.
-  const flow=!explicitSongTiming && project.effect?.motion?.flow===true;
   const pinActive=flow&&Boolean(cue?.perspective);
   const stack=!explicitSongTiming&&!flow&&whisper&&cue?whisperStack(songCues,line,frame,fps):[];
   const sizeBase=scale*.105;
@@ -90,7 +97,9 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   function draw(index:number,time:number,exit?:number){
     const target=songCues[index];
     const originalIndex=exit!==undefined || !(onPickLyric || onLyricPointerDown) ? undefined : songCues===project.cues ? index : project.cues.indexOf(target);
-    return drawCue(target,time,songCues[index+1]?.start ?? duration,exit,originalIndex);
+    const timing=target.timing;
+    const end=timing?(timing.endFrame-timing.offsetFrames)/fps:songCues[index+1]?.start ?? duration;
+    return drawCue(target,time,end,exit,originalIndex);
   }
   function drawCue(target:Cue,time:number,end:number,exit?:number,originalIndex?:number){
     const style=target.effect ?? project.effect ?? PRESETS.classic;
@@ -134,13 +143,14 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   return <AbsoluteFill style={{background:`radial-gradient(ellipse at ${glow}% 15%, #493044 0%, transparent 53%), radial-gradient(ellipse at 92% 92%, #3a211f 0%, transparent 61%), #140f12`,fontFamily:FONT_STACKS.serif,color:'#ece3d4',display:'grid',placeItems:'center',overflow:'hidden'}}>
     {legacyVideo && <Sequence durationInFrames={project.videoDurationInFrames ?? project.durationInFrames}>
       <OffthreadVideo src={legacyVideo} muted={Boolean(audioSrc)} pauseWhenBuffering style={cover}/>
-      {hasLyric && <AbsoluteFill style={{pointerEvents:'none',background:'linear-gradient(transparent, #100a1066, transparent)'}}/>}
+      {implicitBackground && hasLyric && <AbsoluteFill style={lyricShade}/>}
     </Sequence>}
     <VideoTrack entries={entries} style={cover}/>
-    {trackVisible && hasLyric && <AbsoluteFill style={{pointerEvents:'none',background:'linear-gradient(transparent, #100a1066, transparent)'}}/>}
-    {whisper && <WhisperAtmosphere frame={frame} time={t}/>}
+    {implicitBackground && trackVisible && hasLyric && <AbsoluteFill style={lyricShade}/>}
+    {implicitBackground && whisper && <WhisperAtmosphere frame={frame} time={t}/>}
+    {background}
     {project.showSections && <SongChrome sections={project.sections ?? []} time={t} duration={duration} scale={scale}/>}
-    {flow && cue ? <SharedLyricFlow cues={songCues} line={line} frame={frame} fps={fps} height={height} draw={(index,time,past)=>
+    {flow && cue ? <SharedLyricFlow cues={songCues} line={line} frame={frame} fps={fps} height={height} timedRows={timedFlow} draw={(index,time,past)=>
       // A pinned line still takes up its original row for history measurements.
       pinActive&&!past ? <div aria-hidden style={{display:'grid',placeItems:'center',visibility:'hidden'}}>{draw(index,time,0)}</div> : draw(index,time,past?0:undefined)}/> :
     <div style={lyricGrid}>
@@ -152,9 +162,9 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
           : draw(index,lastTime,motion);
       })}
       {stack.map(({index,time,pose})=><WhisperPast key={songCues[index].start} pose={pose} scale={scale}>{draw(index,time,0)}</WhisperPast>)}
-      {timedSong ? drawCue(timedSong.cue,timedSong.time,Number.isFinite(timedSong.end)?timedSong.end:duration,undefined,timedSong.index) : cue && draw(line,t)}
+      {cue && draw(line,timedSong?.time ?? t)}
     </div>}
-    {pinActive && <div style={lyricGrid}>{draw(line,t)}</div>}
+    {pinActive && <div style={lyricGrid}>{draw(line,timedSong?.time ?? t)}</div>}
     {sceneCues.map(({cue,index,time,end})=><div key={index} style={lyricGrid}>{drawCue(cue,time,end,undefined,index)}</div>)}
     {audioSrc && <Html5Audio src={audioSrc}/>}
   </AbsoluteFill>;
