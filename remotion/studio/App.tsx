@@ -1,9 +1,10 @@
-import {useEffect,useEffectEvent,useLayoutEffect,useMemo,useReducer,useRef,useState,type FormEvent,type MouseEvent as ReactMouseEvent} from 'react';
+import {useCallback,useEffect,useEffectEvent,useLayoutEffect,useMemo,useReducer,useRef,useState,type FormEvent,type MouseEvent as ReactMouseEvent} from 'react';
 import {Player,type PlayerRef} from '@remotion/player';
 import {defaultLyricCorners,Scene} from './Scene';
 import {PerspectiveEditor} from './components/PerspectiveEditor';
 import {attachCue,detachCue,removeCueAttachments,splitCueAttachments} from './lyric-attachment.mjs';
-import type {PerspectiveCorners} from './perspective.mjs';
+import {movePerspectiveCorners,type PerspectiveCorners} from './perspective.mjs';
+import {lyricBlocks,activeSongCue,attachmentFrameDelta} from './lyric-blocks.mjs';
 import {activeAt,clipCues,DEMO_SECONDS,FPS,importLyrics,MAX_AUDIO_BYTES,MAX_SECONDS,MAX_VIDEO_BYTES,rangeFromSeconds,setCueStart,setWordStart,timelineLength,validateProject,type Cue,type RenderRange} from './project.mjs';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
@@ -82,6 +83,8 @@ export default function Studio() {
   const [wide,setWide]=useState(false);
   const [perspectiveLine,setPerspectiveLine]=useState<number|null>(null);
   const [perspectiveDraft,setPerspectiveDraft]=useState<PerspectiveCorners|null>(null);
+  const stageRef=useRef<HTMLDivElement>(null);
+  const directDrag=useRef<{id:number;index:number;x:number;y:number;bounds:DOMRect;original:PerspectiveCorners;next:PerspectiveCorners|null}|null>(null);
   const [effect,setEffect]=useState<Effect>(PRESETS.whisper);
   const [sections,setSections]=useState<SongSection[]>([]);
   const [showSections,setShowSections]=useState(false);
@@ -148,14 +151,29 @@ export default function Studio() {
   const visibleCues=useMemo(()=>clipCues(cues,duration),[cues,duration]);
   const project=useMemo(()=>({width:wide?1280:720,height:wide?720:1280,durationInFrames:length,cues:visibleCues,videoDurationInFrames:videoMode?undefined:videoLength,videoTrack,effect,sections:sections.filter(s=>s.start<duration),showSections}),[wide,length,visibleCues,videoMode,videoLength,videoTrack,effect,sections,duration,showSections]);
   const previewProject=useMemo(()=>{
-    const source=videoMode?cues:visibleCues;
+    const source=videoMode||(effect.preset!=='web-match'&&cues.some(line=>line.timing))?cues:visibleCues;
     const edited=perspectiveDraft&&perspectiveLine!==null?source.map((line,index)=>index===perspectiveLine?{...line,perspective:{corners:perspectiveDraft,aspect:editAspect}}:line):source;
     return {...project,cues:edited};
-  },[cues,visibleCues,videoMode,perspectiveDraft,perspectiveLine,editAspect,project]);
+  },[cues,visibleCues,videoMode,perspectiveDraft,perspectiveLine,editAspect,project,effect.preset]);
   const currentSources=useMemo(()=>Object.fromEntries([...new Set((videoTrack ?? []).map(clip=>clip.mediaId))]
     .filter(id=>Object.prototype.hasOwnProperty.call(sources,id)).map(id=>[id,sources[id]])),[videoTrack,sources]);
   const videoSources=useMemo(()=>Object.fromEntries(Object.entries(currentSources).map(([id,media])=>[id,media.src])),[currentSources]);
-  const inputProps=useMemo(()=>({project:previewProject,audioSrc:audio?.src ?? null,videoSrc:videoMode?null:video?.src ?? null,videoSources}),[previewProject,audio,video,videoMode,videoSources]);
+  const previewPicker=useRef<{pick:(i:number)=>void;drag:(i:number,event:React.PointerEvent<HTMLElement>)=>void}|null>(null);
+  const pickPreviewLyric=useCallback((i:number)=>previewPicker.current?.pick(i),[]);
+  const startDirectLyricDrag=useCallback((i:number,event:React.PointerEvent<HTMLElement>)=>previewPicker.current?.drag(i,event),[]);
+  useLayoutEffect(()=>{
+    previewPicker.current={pick:i=>openPerspective(i,undefined,true),drag:(i,e)=>{
+      const stage=stageRef.current,line=cues[i];
+      if(!stage||!line||e.button!==0||!e.isPrimary||directDrag.current)return;
+      const bounds=stage.getBoundingClientRect();
+      if(!bounds.width||!bounds.height)return;
+      e.preventDefault();e.stopPropagation();
+      stage.setPointerCapture(e.pointerId);
+      openPerspective(i,undefined,true);
+      directDrag.current={id:e.pointerId,index:i,x:e.clientX,y:e.clientY,bounds,original:line.perspective?.corners ?? defaultLyricCorners(),next:null};
+    }};
+  });
+  const inputProps=useMemo(()=>({project:previewProject,audioSrc:audio?.src ?? null,videoSrc:videoMode?null:video?.src ?? null,videoSources,onPickLyric:pickPreviewLyric,onLyricPointerDown:startDirectLyricDrag}),[previewProject,audio,video,videoMode,videoSources,pickPreviewLyric,startDirectLyricDrag]);
   const previewStage=useRef<HTMLDivElement>(null);
   const committedUrls=useRef(new Set<string>());
   const retiredUrls=useRef(new Set<string>());
@@ -184,8 +202,11 @@ export default function Studio() {
     return ()=>window.clearTimeout(timer);
   },[sources,audio,video]);
   const songCues=useMemo(()=>effect.preset==='web-match'?cues:cues.filter(c=>!c.attachment),[cues,effect.preset]);
-  const [songLine,liveWord]=activeAt(songCues,time);
-  const liveLine=songLine<0?-1:cues.indexOf(songCues[songLine]);
+  const [songLine,legacyWord]=activeAt(songCues,time);
+  const explicitSong=effect.preset!=='web-match'&&songCues.some(c=>c.timing);
+  const activeSong=explicitSong?activeSongCue(cues,frame,FPS):null;
+  const liveLine=explicitSong?(activeSong?.index ?? -1):songLine<0?-1:cues.indexOf(songCues[songLine]);
+  const liveWord=explicitSong?(activeSong?.cue.words.reduce((last,w,i)=>w.start<=activeSong.time?i:last,-1) ?? -1):legacyWord;
   const line=following?Math.max(0,liveLine):selection?.[0] ?? Math.max(0,cues.length-1);
   const cue=cues[line];
   const targetWord=following?cue?.words.find(w=>!w.confirmed):selection?cue?.words[selection[1]]:undefined;
@@ -392,17 +413,32 @@ export default function Studio() {
     }
     return null;
   }
-  function openPerspective(i:number) {
+  function openPerspective(i:number, preferredFrame?:number, keepFrame=false) {
     const line=cues[i];
     if(!line||effect.preset==='web-match')return;
     player.current?.pause();
     setFollowing(false);select([i,0]);
     setPerspectiveDraft(null);setPerspectiveLine(i);
-    const attached=firstSceneFrame(line);
-    if(attached)seek(Math.min(attached.last-1,attached.first+6));
-    else if(!line.attachment)seek(Math.min(Math.ceil((cues[i+1]?.start ?? duration)*FPS)-1,Math.ceil(line.start*FPS)+6));
+    if(keepFrame)return;
+    const options=lyricBlocks(cues,videoTrack ?? [],length).filter(block=>block.index===i);
+    const block=options.find(b=>preferredFrame!==undefined&&b.startFrame<=preferredFrame&&preferredFrame<b.endFrame) ?? options[0];
+    if(block)seek(Math.min(block.endFrame-1,block.startFrame+6));
   }
-  function closePerspective() {setPerspectiveLine(null);setPerspectiveDraft(null);}
+  function closePerspective() {directDrag.current=null;setPerspectiveLine(null);setPerspectiveDraft(null);}
+  function moveDirectLyricDrag(e:React.PointerEvent<HTMLDivElement>) {
+    const g=directDrag.current;
+    if(!g||g.id!==e.pointerId)return;
+    const dx=e.clientX-g.x,dy=e.clientY-g.y;
+    g.next=Math.hypot(dx,dy)<3?null:movePerspectiveCorners(g.original,dx/g.bounds.width,dy/g.bounds.height);
+    setPerspectiveDraft(g.next);
+  }
+  function endDirectLyricDrag(e:React.PointerEvent<HTMLDivElement>,cancelled=false) {
+    const g=directDrag.current;
+    if(!g||g.id!==e.pointerId)return;
+    directDrag.current=null;
+    setPerspectiveDraft(null);
+    if(!cancelled&&g.next)updatePerspective(g.index,g.next);
+  }
   function updatePerspective(i:number,corners?:PerspectiveCorners) {
     const state=currentEdit.current;
     if(!state.cues[i])return;
@@ -412,7 +448,7 @@ export default function Studio() {
     const line=cues[i];
     if(!line||!videoTrack)return;
     try {
-      const start=Math.ceil(line.start*FPS-1e-8);
+      const start=line.timing?.startFrame ?? Math.ceil(line.start*FPS-1e-8);
       const at=spans.find(span=>span.startFrame<=start&&start<span.endFrame);
       if(!line.attachment&&!at)throw Error('Mốc đầu dòng phải nằm trong một clip video để gắn.');
       edit({type:'commit',cues:line.attachment?detachCue(cues,i):attachCue(cues,i,videoTrack,at!.id,duration)});
@@ -427,18 +463,25 @@ export default function Studio() {
     const attached=firstSceneFrame(cues[i]);
     seek(attached?.first ?? (cues[i].start-0.3)*FPS);
   }
-  function pickTimelineCue(i:number) {
+  function pickTimelineCue(i:number, preferredFrame?:number) {
     const c=cues[i];
     if (!c) return;
-    if(perspectiveLine!==null){openPerspective(i);return;}
+    if(effect.preset!=='web-match'){openPerspective(i,preferredFrame);return;}
     const nextWord=c.words.findIndex(w=>!w.confirmed);
     setFollowing(false);
     select([i,Math.max(0,nextWord)]);
     seek(firstSceneFrame(c)?.first ?? Math.ceil(c.start*FPS));
   }
+  function karaokeTime(cue:Cue, at:number) {
+    if(effect.preset==='web-match')return at/FPS;
+    const span=spans.find(span=>span.startFrame<=at&&at<span.endFrame);
+    const segment=cue.attachment?.segments.find(part=>part.clipId===span?.id);
+    return (at+(span&&segment?attachmentFrameDelta(span,segment):0)-(cue.timing?.offsetFrames ?? 0))/FPS;
+  }
   function replayLine() {
     if (!cue || !canReplay) return;
-    seek((cue.start-0.3)*FPS);
+    const block=effect.preset==='web-match'?undefined:lyricBlocks(cues,videoTrack ?? [],length).find(b=>b.index===line);
+    seek((block?.startFrame ?? cue.start*FPS)-.3*FPS);
     player.current?.play();
     tapPanel.current?.focus({preventScroll:true});
   }
@@ -451,17 +494,19 @@ export default function Studio() {
     } catch(err){setError(errText(err));return false;}
   }
   function tap() {
-    const now=(player.current?.getCurrentFrame() ?? frame)/FPS;
+    const at=player.current?.getCurrentFrame() ?? frame;
     let target=selection;
     if (following) {
-      const i=Math.max(0,activeAt(visibleCues,now)[0]);
+      const i=explicitSong?(activeSongCue(cues,at,FPS)?.index ?? -1):Math.max(0,activeAt(visibleCues,at/FPS)[0]);
       const j=cues[i]?.words.findIndex(w=>!w.confirmed) ?? -1;
       target=j<0?null:[i,j];
     }
     if (!target) return;
     const [i,j]=target;
     try {
-      edit({type:'commit',cues:setWordStart(cues,i,j,now,duration)});
+      const local=karaokeTime(cues[i],at);
+      const clockDuration=cues[i].timing ? storedLengthFrames({length,cues})/FPS : duration;
+      edit({type:'commit',cues:setWordStart(cues,i,j,local,clockDuration)});
       setFollowing(false);
       if(j+1<cues[i].words.length)select([i,j+1]);
       else if(i+1<cues.length)select([i+1,0]);
@@ -473,7 +518,8 @@ export default function Studio() {
   function redo(){if(canRedo(editor))edit({type:'redo'});}
   function splitSelectedCue(){
     if (!cue || following) return;
-    const index=cue.words.findIndex((w,j)=>j>0 && w.start>time && w.start>cue.words[j-1].start);
+    const clock=karaokeTime(cue,frame);
+    const index=cue.words.findIndex((w,j)=>j>0 && w.start>clock && w.start>cue.words[j-1].start);
     if (index<0) {setError('Đặt playhead trước ranh giới từ muốn tách.');return;}
     try {edit({type:'commit',cues:splitCue(cues,line,index)});select([line+1,0]);setError('');}
     catch(e){setError(errText(e));}
@@ -602,7 +648,7 @@ export default function Studio() {
     uploadAbort.current=upload;
     try {
       const data=new FormData();
-      const exportProject=videoMode?{...project,cues,durationInFrames:storedLengthFrames({length,cues})}:project;
+      const exportProject=videoMode?{...project,cues,durationInFrames:storedLengthFrames({length,cues})}:effect.preset!=='web-match'&&cues.some(line=>line.timing)?{...project,cues}:project;
       data.set('project',JSON.stringify(validateProject({...exportProject,renderRange})));
       if(audio)data.set('audio',audio.file);
       if(videoTrack) {
@@ -833,10 +879,10 @@ export default function Studio() {
       <section className="viewer min-[781px]:self-start" aria-label="Preview">
         <div className="section-bar"><h2>Preview</h2><span className="badge">{PRESET_LABELS[effect.preset==='web-match'?'web-match':(visibleCues[liveLine]?.effect ?? effect).preset].split(' · ')[0]}</span></div>
         <div className={'stage '+(wide?'wide':'tall')} ref={previewStage}>
-          <div style={{position:'relative',width:'100%',aspectRatio:`${project.width} / ${project.height}`}}>
+          <div ref={stageRef} onPointerMove={moveDirectLyricDrag} onPointerUp={endDirectLyricDrag} onPointerCancel={e=>endDirectLyricDrag(e,true)} onLostPointerCapture={e=>endDirectLyricDrag(e,true)} style={{position:'relative',width:'100%',aspectRatio:`${project.width} / ${project.height}`}}>
             <Player ref={player} component={Scene} inputProps={inputProps} fps={FPS} durationInFrames={length} compositionWidth={project.width} compositionHeight={project.height} style={{width:'100%',height:'100%'}} controls={false} spaceKeyToPlayOrPause={false} acknowledgeRemotionLicense />
             {(missingLegacyVideo||spans.some(span=>span.startFrame<=frame&&frame<span.endFrame&&missingSources.has(span.mediaId)))&&<div role="status" style={{position:'absolute',top:8,left:8,background:'#140f12',padding:'4px 8px'}}>Thiếu media</div>}
-            {perspectiveCue&&perspectiveLine!==null&&effect.preset!=='web-match'&&!playing&&<PerspectiveEditor key={perspectiveLine} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
+            {perspectiveCue&&perspectiveLine!==null&&effect.preset!=='web-match'&&!playing&&<PerspectiveEditor key={perspectiveLine} focusOnlyMove={inspectorTab!=='effects'} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
           </div>
         </div>
         <div className="transport"><Button type="button" variant="outline" size="icon" onClick={()=>seek(0)} title="Về đầu clip" aria-label="Về đầu clip">⏮</Button><Button type="button" variant="outline" className="play-toggle" onClick={togglePlayback}>{playing?'Tạm dừng':'Phát'}</Button><output>{seconds(time)} <span>/ {seconds(duration)}</span></output></div>
@@ -911,7 +957,7 @@ export default function Studio() {
         <Button type="button" variant="outline" size="sm" onClick={()=>fitTimeline()} title="Vừa khung (F)">Vừa khung</Button>
         <span className="subtle">{seconds(time)} / {seconds(duration)} · {FPS} fps</span></div></div>
       <TimelineTracks viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
-        cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
+        lyricBlockEditing={effect.preset!=='web-match'} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
         video={video ? {name:video.file.name,seconds:(videoLength ?? 0)/FPS}:missingLegacyVideo&&videoLength?{name:`Thiếu media: ${expectedMedia.video}`,seconds:videoLength/FPS}:null} audio={audio && {name:audio.file.name,seconds:audio.seconds,src:audio.src}}
         videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}
         onScroll={scrollTimeline} onSeek={seek} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>

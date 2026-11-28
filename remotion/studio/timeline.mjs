@@ -53,9 +53,13 @@ export function splitCue(cues,index,wordIndex) {
   if (cue.attachment && cue.words.at(-1).start>=cue.attachment.end)
     throw Error('Mốc từ phải trước điểm kết thúc của dòng gắn clip.');
   const left=cue.words.slice(0,wordIndex), right=cue.words.slice(wordIndex);
+  const cut=cue.timing ? Math.ceil(right[0].start*FPS+cue.timing.offsetFrames-1e-8) : 0;
+  if (cue.timing && (cut<=cue.timing.startFrame || cut>=cue.timing.endFrame)) throw Error('Từ muốn tách phải nằm trong khung hiển thị của dòng.');
   return [...cues.slice(0,index),{...cue,text:left.map(w=>w.text).join(' '),words:left,
+    ...(cue.timing?{timing:{...cue.timing,endFrame:cut}}:{}),
     ...(cue.attachment?{attachment:{...cue.attachment,end:right[0].start}}:{})},
-    {...cue,text:right.map(w=>w.text).join(' '),start:right[0].start,words:right},...cues.slice(index+1)];
+    {...cue,text:right.map(w=>w.text).join(' '),start:right[0].start,words:right,
+      ...(cue.timing?{timing:{...cue.timing,startFrame:cut}}:{})},...cues.slice(index+1)];
 }
 
 export function snapTime(time,{enabled=false,starts=[],pxPerSec}) {

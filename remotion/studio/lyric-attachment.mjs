@@ -1,4 +1,5 @@
 import {clipSpans} from './video-track.mjs';
+import {activeSongCue,attachmentFrameDelta} from './lyric-blocks.mjs';
 
 export function attachCue(cues, index, clips, clipId, duration) {
   const cue = cues[index];
@@ -51,20 +52,25 @@ export function activeSceneCues(cues, clips, frame, fps) {
   const spans = clipSpans(clips ?? []);
   const currentClip = spans.find(clip => frame >= clip.startFrame && frame < clip.endFrame);
   const songEnd = (spans.at(-1)?.endFrame ?? Infinity) / fps;
-  const songTime = frame / fps;
-  const songIndex = cues.findLastIndex(cue => !cue.attachment && cue.start <= songTime);
+  const song = activeSongCue(cues,frame,fps);
   const active = [];
   for (let index = 0; index < cues.length; index++) {
     const cue = cues[index];
-    if (index === songIndex && songTime < songEnd) {
-      const nextSongCue = cues.find((next, i) => i > index && !next.attachment);
-      const end = Math.min(nextSongCue?.start ?? Infinity, songEnd);
-      active.push({cue, index, time:songTime, end});
+    if (index === song?.index) {
+      if (cue.timing) active.push(song);
+      else if (song.time < songEnd) active.push({...song,end:Math.min(song.end,songEnd)});
     } else if (cue.attachment && currentClip) {
       const segment = cue.attachment.segments.find(segment => segment.clipId === currentClip.id);
       if (!segment) continue;
-      const sourceFrame = currentClip.inFrame + (frame - currentClip.startFrame);
-      const time = (sourceFrame - segment.offsetFrames) / fps;
+      const referenceFrame = frame + attachmentFrameDelta(currentClip,segment);
+      const timing = cue.timing;
+      if (timing) {
+        if (referenceFrame >= timing.startFrame && referenceFrame < timing.endFrame) {
+          active.push({cue,index,time:(referenceFrame-timing.offsetFrames)/fps,end:(timing.endFrame-timing.offsetFrames)/fps});
+        }
+        continue;
+      }
+      const time = referenceFrame / fps;
       const {end} = cue.attachment;
       // The clip gates visibility; the stored end keeps animation phases continuous across a split.
       if (time >= cue.start && time < end) active.push({cue, index, time, end});

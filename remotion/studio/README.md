@@ -31,6 +31,10 @@ Mở `http://127.0.0.1:4317`. Chọn nhạc, dán lời (mỗi câu một dòng)
 3. Thêm một bản nhạc nền nếu cần. Khi thêm nhạc, Studio tắt tiếng clip theo mặc định. Chọn clip cần giữ tiếng gốc rồi bấm **Bật tiếng clip**. Clip cuối quyết định thời lượng xuất; lời và nhạc còn dư không bị xóa khỏi project.
 4. Xuất MP4, hoặc lưu JSON để mở lại. Clip thiếu nguồn vẫn giữ các điểm cắt và chỉnh được; cần **Liên kết lại nguồn** hoặc xóa clip thiếu mới xuất được.
 
+## Chỉnh lời trên preview và timeline
+
+Bấm hoặc kéo trực tiếp chữ đang hiện trên preview để tạm dừng và căn dòng. Chọn block trên timeline cũng mở tay nắm trên preview. Kéo thân block để dời dòng cùng nhịp karaoke; kéo mép trái/phải để cắt riêng khung hiển thị và kéo trả lại để hiện đúng mốc đã canh. Hai thao tác không đẩy dòng bên cạnh. Có thể để trống; lời cùng loại không chồng lên nhau, nhưng chữ theo bài hát và chữ bám cảnh có thể hiện cùng lúc. Web Match vẫn dùng cách căn timing cũ.
+
 ## Phối cảnh từng dòng
 
 Chọn dòng → **Hiệu ứng → Căn phối cảnh dòng**. Preview tạm dừng; kéo dấu giữa để dời chữ, tay nắm xoay để xoay, hoặc kéo từng góc. Khung tự cắt bị từ chối. **Đặt lại phối cảnh** chỉ đặt lại dòng đang chọn. Đổi ngang/dọc giữ tọa độ và hiện nhắc kiểm tra lại.

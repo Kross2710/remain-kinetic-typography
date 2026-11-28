@@ -1,0 +1,25 @@
+.studio-preview-lyric {
+  display: grid;
+  grid-area: 1 / 1;
+  place-items: center;
+  position: relative;
+  width: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.studio-preview-lyric[data-preview-lyric-pointer] [data-word-active] {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.studio-preview-lyric:focus-visible {
+  outline: 2px solid #67e8f9;
+  outline-offset: -2px;
+}
+
+.studio-preview-move-keyboard:not(:focus-visible) {
+  opacity: 0;
+}
