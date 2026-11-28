@@ -1,9 +1,9 @@
-// Editor foundation for Remain Studio: cue/video history (undo/redo), timeline zoom
+// Editor foundation for Remain Studio: timeline history (undo/redo), timeline zoom
 // state, and the .json project file format.
 //
 // Everything here is pure — no React, no DOM — so it runs under `node --test`
 // and so the React reducer stays side-effect free: event handlers compute the
-// next cues or video track (and catch validation errors), then commit the result.
+// next cues or tracks (and catch validation errors), then commit the result.
 import {validateProject} from './project.mjs';
 
 export const HISTORY_LIMIT = 100;
@@ -18,12 +18,15 @@ const clamp = (min, value, max) => Math.min(Math.max(value, min), max);
 
 // ---------------------------------------------------------------- history ---
 
-function snapshot({cues, videoTrack}) {
-  return videoTrack === undefined ? {cues} : {cues, videoTrack};
+function snapshot({cues, videoTrack, backgroundEffects}) {
+  const current = {cues};
+  if (videoTrack !== undefined) current.videoTrack = videoTrack;
+  if (backgroundEffects !== undefined) current.backgroundEffects = backgroundEffects;
+  return current;
 }
 
-export function createEditor(cues, videoTrack) {
-  return {...snapshot({cues, videoTrack}), past: [], future: []};
+export function createEditor(cues, videoTrack, backgroundEffects) {
+  return {...snapshot({cues, videoTrack, backgroundEffects}), past: [], future: []};
 }
 
 export const canUndo = state => state.past.length > 0;
@@ -32,10 +35,10 @@ export const canRedo = state => state.future.length > 0;
 export function editorReducer(state, action) {
   switch (action.type) {
     case 'commit': {
-      // Omitting the track in a cue-only edit preserves the current video mode.
-      const {cues, videoTrack = state.videoTrack} = action;
-      if (cues === state.cues && videoTrack === state.videoTrack) return state;
-      return {...snapshot({cues, videoTrack}), past: [...state.past, snapshot(state)].slice(-HISTORY_LIMIT), future: []};
+      // An edit to one lane preserves the other tracks when not provided.
+      const {cues, videoTrack = state.videoTrack, backgroundEffects = state.backgroundEffects} = action;
+      if (cues === state.cues && videoTrack === state.videoTrack && backgroundEffects === state.backgroundEffects) return state;
+      return {...snapshot({cues, videoTrack, backgroundEffects}), past: [...state.past, snapshot(state)].slice(-HISTORY_LIMIT), future: []};
     }
     case 'undo': {
       if (!state.past.length) return state;
@@ -46,9 +49,10 @@ export function editorReducer(state, action) {
       return {...state.future[0], past: [...state.past, snapshot(state)].slice(-HISTORY_LIMIT), future: state.future.slice(1)};
     }
     case 'reset': {
-      // Loading replaces both tracks and starts a fresh history.
-      if (action.cues === state.cues && action.videoTrack === state.videoTrack && !canUndo(state) && !canRedo(state)) return state;
-      return createEditor(action.cues, action.videoTrack);
+      // Loading replaces all tracks and starts a fresh history.
+      const {cues, videoTrack, backgroundEffects} = action;
+      if (cues === state.cues && videoTrack === state.videoTrack && backgroundEffects === state.backgroundEffects && !canUndo(state) && !canRedo(state)) return state;
+      return createEditor(cues, videoTrack, backgroundEffects);
     }
     default:
       throw Error(`Action editor không được biết: ${action.type}`);
@@ -127,6 +131,7 @@ export function serializeProject({project, renderRange, media}) {
   if (clean.showSections) file.showSections=true;
   if (clean.videoDurationInFrames !== undefined) file.videoDurationInFrames = clean.videoDurationInFrames;
   if (clean.videoTrack !== undefined) file.videoTrack=clean.videoTrack;
+  if (clean.backgroundEffects !== undefined) file.backgroundEffects = clean.backgroundEffects;
   if (clean.renderRange !== undefined) file.renderRange = clean.renderRange;
   // Media bytes cannot live in JSON (the editor holds object URLs), so the
   // file records the names and the user re-picks the same files on load.

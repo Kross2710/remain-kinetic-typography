@@ -1,6 +1,7 @@
 import {validateEffect,validateMotion,validateSections} from './effects.mjs';
 import {isValidPerspectiveCorners} from './perspective.mjs';
 import {validateVideoTrack, videoTrackFrames} from './video-track.mjs';
+import {validateBackgroundEffects} from './background-effects.mjs';
 
 export const FPS = 30;
 export const DEMO_SECONDS = 30;
@@ -183,6 +184,7 @@ export function validateProject(p) {
   });
   const clean={width:p.width,height:p.height,durationInFrames:p.durationInFrames,cues};
   if (videoTrack !== undefined) clean.videoTrack = videoTrack;
+  if (p.backgroundEffects !== undefined) clean.backgroundEffects = validateBackgroundEffects(p.backgroundEffects, MAX_SECONDS * FPS);
   if (p.videoDurationInFrames !== undefined) {
     if (!Number.isInteger(p.videoDurationInFrames) || p.videoDurationInFrames<1 || p.videoDurationInFrames>p.durationInFrames) throw Error('Thời lượng lớp video không hợp lệ.');
     clean.videoDurationInFrames=p.videoDurationInFrames;

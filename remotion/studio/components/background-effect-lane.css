@@ -1,0 +1,80 @@
+.background-effect-palette {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin-block: 5px;
+}
+.background-effect-palette button {
+  min-height: 30px;
+  padding: 3px 9px;
+  border: 1px solid var(--effect-edge, var(--line));
+  border-radius: 3px;
+  background: var(--effect-fill, var(--well));
+}
+.background-effect-palette button[data-kind] { cursor: grab; touch-action: none; user-select: none; }
+.background-effect-palette button[data-kind]:active { cursor: grabbing; }
+.background-effect-hint { color: var(--muted); font-size: 12px; }
+.background-effect-delete:disabled { visibility: hidden; }
+.timeline-grid:has(.background-effect-label) { margin-top: 0; }
+.timeline-labels:has(.background-effect-label) {
+  grid-template-rows: var(--ruler-h) repeat(3,var(--lane-h)) calc(2 * var(--lane-h) + var(--lane-gap));
+}
+.background-effect-lane { display: grid; gap: var(--lane-gap); isolation: isolate; }
+.background-effect-drop-marker {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--effect-edge);
+  box-shadow: 0 0 0 1px var(--well);
+}
+.background-effect-palette [data-kind='lyric-shade'],
+.background-effect-row[data-kind='lyric-shade'] {
+  --effect-edge: #c89765;
+  --effect-fill: #49321c;
+}
+.background-effect-palette [data-kind='whisper-atmosphere'],
+.background-effect-row[data-kind='whisper-atmosphere'] {
+  --effect-edge: #83b5c0;
+  --effect-fill: #23434c;
+}
+.background-effect-block { position: absolute; inset-block: 1px; min-width: 0; }
+.background-effect-block[data-selected],.background-effect-block:focus-within { z-index: 1; }
+.background-effect-row .background-effect-block button {
+  top: 0;
+  height: 100%;
+  min-width: 0;
+  border: 0;
+  touch-action: none;
+  user-select: none;
+  outline-offset: -2px;
+}
+.background-effect-row .background-effect-body {
+  inset: 0;
+  width: 100%;
+  padding-inline: 15px;
+  cursor: grab;
+  background: var(--effect-fill);
+  box-shadow: inset 0 0 0 1px var(--effect-edge);
+}
+.background-effect-row .background-effect-body:active { cursor: grabbing; }
+.background-effect-row [data-selected] .background-effect-body { box-shadow: inset 0 0 0 2px var(--effect-edge); }
+.background-effect-row .background-effect-trim {
+  width: 12px;
+  padding: 0;
+  cursor: ew-resize;
+  background: transparent;
+}
+.background-effect-trim[data-edge='start'] { left: 0; box-shadow: inset 3px 0 var(--effect-edge); }
+.background-effect-trim[data-edge='end'] { right: 0; box-shadow: inset -3px 0 var(--effect-edge); }
+.background-effect-row .background-effect-trim:hover { background: rgb(255 255 255 / 15%); }
+/* Keep tiny clips frame-accurate while giving each edge a distinct hit region. */
+.background-effect-row [data-narrow] .background-effect-body { padding-inline: 2px; }
+.background-effect-row [data-narrow] .background-effect-trim { width: 100%; height: 27%; }
+.background-effect-row [data-narrow] [data-edge='start'] { box-shadow: inset 0 3px var(--effect-edge); }
+.background-effect-row [data-narrow] [data-edge='end'] { top: auto; bottom: 0; box-shadow: inset 0 -3px var(--effect-edge); }
+@media (max-width: 780px) {
+  .background-effect-palette button { min-height: 44px; }
+}
