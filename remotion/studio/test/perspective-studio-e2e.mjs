@@ -35,7 +35,7 @@ try {
   await tab('Hiệu ứng').click();
   await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('classic');
   await btn('Gắn vào clip').click();
-  await btn('Căn phối cảnh dòng').click();
+  // Selecting the timeline block already opens the perspective handles.
   const stage=page.locator('.stage > div');
   const wall=stage.locator('[aria-label="Wall"]');
   await wall.waitFor();
