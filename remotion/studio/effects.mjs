@@ -13,6 +13,7 @@ export const MOTION_LIBRARY=Object.freeze({
   enter:Object.freeze({label:'Trồi lên và rõ dần',scope:'text'}),
   wipe:Object.freeze({label:'Karaoke · sáng dần từng ký tự',scope:'text'}),
   ink:Object.freeze({label:'Hook · chữ thấm mực',scope:'text'}),
+  drift:Object.freeze({label:'Trôi nhẹ khi giữ · chữ sống',scope:'text'}),
   flow:Object.freeze({label:'Cuộn cột lời · câu cũ mờ dần',scope:'project'}),
 });
 
@@ -27,9 +28,9 @@ export function validateMotion(motion,scope='project') {
 }
 
 export function resolveMotion(project,local) {
-  if(project?.preset==='web-match')return {enter:false,wipe:false,ink:false,flow:false};
+  if(project?.preset==='web-match')return {enter:false,wipe:false,ink:false,drift:false,flow:false};
   const base=project?.motion;
-  return {enter:local?.enter ?? base?.enter ?? false,wipe:local?.wipe ?? base?.wipe ?? false,ink:local?.ink ?? base?.ink ?? false,flow:base?.flow ?? false};
+  return {enter:local?.enter ?? base?.enter ?? false,wipe:local?.wipe ?? base?.wipe ?? false,ink:local?.ink ?? base?.ink ?? false,drift:local?.drift ?? base?.drift ?? false,flow:base?.flow ?? false};
 }
 
 export function validateEffect(effect) {

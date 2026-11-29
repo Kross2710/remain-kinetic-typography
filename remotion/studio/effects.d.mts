@@ -1,6 +1,6 @@
 export type Preset = 'classic'|'aurora'|'whisper'|'web-match';
 export type Font = 'serif'|'sans'|'mono';
-export type TextMotionId = 'enter'|'wipe'|'ink';
+export type TextMotionId = 'enter'|'wipe'|'ink'|'drift';
 export type MotionId = TextMotionId|'flow';
 export type MotionSettings = Partial<Record<MotionId,boolean>>;
 export type LineMotionSettings = Partial<Record<TextMotionId,boolean>>;

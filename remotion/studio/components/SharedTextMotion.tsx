@@ -1,7 +1,7 @@
 import {interpolateColors} from 'remotion';
 import type {MotionId,Effect} from '../effects.mjs';
 import type {Cue} from '../project.mjs';
-import {inkFrame,karaokeFill,webEntry,wordRise} from '../shared-motion.mjs';
+import {inkFrame,karaokeFill,holdDrift,webEntry,wordRise} from '../shared-motion.mjs';
 import {whisperGraphemes} from '../whisper.mjs';
 
 // Native Remotion adapters: take the base preset's palette, but not its
@@ -17,8 +17,11 @@ export function composeWebText(cue:Cue,effect:Effect,time:number,end:number,sett
   if(ink && glyphs)glyphs.forEach((word,i)=>{order[i]=count;if(!held[i])count+=word.length;});
   // The entrance duration is used only to delay Whisper's own hold drift.
   const entryEnd=ink ? .95+Math.max(0,count-1)*.05:entry?Math.max(1.25,1.1+(cue.words.length-1)*.05):undefined;
+  // Hold drift is a whole-line float: a number when the motion is on (0 during
+  // entry) and null when off, so callers can tell "on" from "off".
+  const drift=settings.drift?holdDrift(elapsed,entryEnd??0):null;
   return {
-    entry, ink, wipe:settings.wipe, entryEnd,
+    entry, ink, wipe:settings.wipe, drift, entryEnd,
     rise:(i:number)=>entry?wordRise(elapsed,i):0,
     glyphs:(i:number,base?:number[])=>glyphs?.[i].map((glyph,j,word)=>{
       const w=cue.words[i];

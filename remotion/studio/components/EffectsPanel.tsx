@@ -59,7 +59,7 @@ export function EffectsPanel(p:Props) {
           <option value="inherit">Theo project ({p.effect.motion?.[id]?'bật':'tắt'})</option><option value="on">Bật cho dòng này</option><option value="off">Tắt cho dòng này</option>
         </select></label>;
       })}
-      <p className="hint">Hiệu ứng dùng được với Classic, Aurora và Whisper. Thấm mực thay hiệu ứng vào chữ trên dòng hook.</p>
+      <p className="hint">Hiệu ứng dùng được với Classic, Aurora và Whisper. Trôi nhẹ giữ khung chữ sống khi giữ câu. Thấm mực thay hiệu ứng vào chữ trên dòng hook.</p>
     </fieldset>
     </>}
     <Button type="button" variant="outline" aria-pressed={p.hook===true} disabled={!p.lineLabel} onClick={p.onToggleHook} className="h-auto min-h-[44px] whitespace-normal">
