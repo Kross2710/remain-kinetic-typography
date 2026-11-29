@@ -26,9 +26,11 @@ const parseBody = express.raw({type: () => true, limit: maxBodyBytes, inflate: f
 // too, so every progress line carries this marker.
 const progressPrefix = '#remain-progress#';
 // One bar for the whole job: each stage owns a slice, so the bar never walks
-// backwards when a stage restarts its own 0-100 scale.
-const phaseFloor = {upload: 0, prepare: 5, bundle: 5, render: 25, encoding: 25, muxing: 25, done: 100};
-const phaseSpan = {prepare: 0, bundle: 20, render: 75, encoding: 75, muxing: 75};
+// backwards when a stage restarts its own 0-100 scale. prepare carries a real
+// slice too (fed by ffmpeg's -progress), so re-encoding media advances the bar
+// instead of freezing it at a fixed 5%.
+const phaseFloor = {upload: 0, prepare: 3, bundle: 15, render: 25, encoding: 25, muxing: 25, done: 100};
+const phaseSpan = {prepare: 12, bundle: 10, render: 75, encoding: 75, muxing: 75};
 // A finished MP4 waits in the job directory until it is downloaded, or this long
 // passes. The host keeps /tmp on tmpfs, so an abandoned video must not linger.
 const jobOutputTtlMs = 30 * 60_000;
@@ -120,22 +122,39 @@ function sendFile(res, filename) {
   });
 }
 
-async function normalizeAudio(audio, project, workspace, signal) {
+async function normalizeAudio(audio, project, workspace, signal, onProgress) {
   if (audio.size === 0) throw new RequestError(422, 'The audio file is empty.');
   const source = join(workspace, 'audio-upload');
   const target = join(workspace, 'audio.wav');
   const seconds = mediaEndSeconds(project);
   await pipeline(audio.stream(), createWriteStream(source), {signal});
+  let lastPercent = -1;
   try {
     // Ignore uploaded filenames and MIME types. Only decode local media formats,
     // then serve a known WAV instead of giving Chromium the uploaded bytes.
+    // ffmpeg's -progress writes the output clock to stdout; map it onto the
+    // prepare slice so the bar advances while the audio is being re-encoded.
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror',
       '-abort_on', 'empty_output', '-protocol_whitelist', 'file',
       '-format_whitelist', 'wav,mp3,mov,ogg,flac,aac,matroska,aiff',
       '-threads', '1', '-i', source, '-map', '0:a:0', '-map_metadata', '-1',
-      '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', target,
-    ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds)});
+      '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
+      '-progress', 'pipe:1', target,
+    ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds),
+      onStdoutLine: (line) => {
+        // ffmpeg's -progress reports the output clock as out_time_us (µs),
+        // out_time_ms (ms) or the legacy timestamp= (s). Map the output clock
+        // onto the prepare slice so the bar advances while media re-encodes.
+        const us = /^out_time_us=(\d+)/.exec(line);
+        const ms = /^out_time_ms=(\d+)/.exec(line);
+        const ts = /^timestamp=(\d+(?:\.\d+)?)/.exec(line);
+        const secs = us ? Number(us[1]) / 1e6 : ms ? Number(ms[1]) / 1e3 : ts ? Number(ts[1]) : NaN;
+        if (!isFinite(secs)) return;
+        const ratio = seconds > 0 ? Math.min(1, secs / seconds) : 0;
+        const percent = Math.round(ratio * 100);
+        if (percent > lastPercent) { lastPercent = percent; onProgress?.(ratio); }
+      }});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Audio preparation timed out.');
@@ -151,13 +170,16 @@ function mediaEndSeconds(project) {
   return (project.renderRange?.endFrame ?? project.durationInFrames) / FPS;
 }
 
-async function normalizeVideo(video, project, workspace, signal) {
+async function normalizeVideo(video, project, workspace, signal, onProgress) {
   if (video.size === 0) throw new RequestError(422, 'The video file is empty.');
   const source = join(workspace, 'video-upload');
   const target = join(workspace, 'video.mp4');
   const seconds = mediaEndSeconds(project);
   await pipeline(video.stream(), createWriteStream(source), {signal});
+  let lastPercent = -1;
   try {
+    // ffmpeg's -progress writes the output clock to stdout; map it onto the
+    // prepare slice so the bar advances while the video is being re-encoded.
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file', '-format_whitelist', 'mov,matroska',
@@ -167,8 +189,21 @@ async function normalizeVideo(video, project, workspace, signal) {
       "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1",
       '-fpsmax', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-threads:v', '2',
       '-maxrate', '4M', '-bufsize', '8M', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
-      '-movflags', '+faststart', target,
-    ], {workspace, signal, timeoutMs: Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds)});
+      '-movflags', '+faststart', '-progress', 'pipe:1', target,
+    ], {workspace, signal, timeoutMs: Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds),
+      onStdoutLine: (line) => {
+        // ffmpeg's -progress reports the output clock as out_time_us (µs),
+        // out_time_ms (ms) or the legacy timestamp= (s). Map the output clock
+        // onto the prepare slice so the bar advances while media re-encodes.
+        const us = /^out_time_us=(\d+)/.exec(line);
+        const ms = /^out_time_ms=(\d+)/.exec(line);
+        const ts = /^timestamp=(\d+(?:\.\d+)?)/.exec(line);
+        const secs = us ? Number(us[1]) / 1e6 : ms ? Number(ms[1]) / 1e3 : ts ? Number(ts[1]) : NaN;
+        if (!isFinite(secs)) return;
+        const ratio = seconds > 0 ? Math.min(1, secs / seconds) : 0;
+        const percent = Math.round(ratio * 100);
+        if (percent > lastPercent) { lastPercent = percent; onProgress?.(ratio); }
+      }});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video preparation timed out.');
@@ -268,16 +303,16 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       });
     };
     try {
-      const prepare = async (kind, file, normalize) => {
+      const prepare = async (kind, file, normalize, onProgress) => {
         if (!file) return null;
-        const path = await normalize(file, project, job.dir, job.controller.signal);
+        const path = await normalize(file, project, job.dir, job.controller.signal, onProgress);
         const id = randomUUID();
         assets[kind] = {id, path};
         return `http://${host}:${localPort}/api/internal/${kind}/${id}`;
       };
       if (audio || video) report({phase: 'prepare'});
-      const audioSrc = await prepare('audio', audio, normalizeAudio);
-      const videoSrc = await prepare('video', video, normalizeVideo);
+      const audioSrc = await prepare('audio', audio, normalizeAudio, (ratio) => report({phase: 'prepare', progress: ratio}));
+      const videoSrc = await prepare('video', video, normalizeVideo, (ratio) => report({phase: 'prepare', progress: ratio}));
       const range = project.renderRange;
       await render({inputProps: {project, audioSrc, videoSrc}, gpu,
         ...(range ? {frameRange: [range.startFrame, range.endFrame - 1]} : {}),
@@ -285,8 +320,14 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         signal: job.controller.signal, report});
       // Normalized media, the bundle and the worker job file are transient: only
       // the MP4 survives, and only until it is downloaded or the TTL expires.
-      for (const entry of await readdir(job.dir)) {
-        if (entry !== 'clip.mp4') await rm(join(job.dir, entry), {recursive: true, force: true});
+      // Cleanup is best-effort — a failure here must not fail a render that already
+      // produced its MP4 (that would mark it failed and delete the file).
+      try {
+        for (const entry of await readdir(job.dir)) {
+          if (entry !== 'clip.mp4') await rm(join(job.dir, entry), {recursive: true, force: true});
+        }
+      } catch (error) {
+        console.error('Studio render cleanup failed:', error);
       }
       job.status = 'done';
       job.phase = 'done';
@@ -339,12 +380,19 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
     if (job.status !== 'done') return res.status(409).json({error: 'That render has no finished video yet.'});
+    // Pause the TTL while streaming so a slow download can't be truncated by
+    // expiry mid-stream: disposeJob removes the file the response is sending.
+    if (job.timer) { clearTimeout(job.timer); job.timer = null; }
     try {
       res.type('mp4').attachment('remain-studio.mp4');
       await sendFile(res, job.outputLocation);
       await disposeJob(job);
     } catch (error) {
       console.error('Studio video download failed:', error);
+      // The MP4 is still on disk, so keep the job alive on the TTL and let the
+      // client retry; only a partial send needs to tear the connection down.
+      job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
+      job.timer.unref?.();
       if (res.headersSent) res.destroy();
       else res.sendStatus(404);
     }
@@ -474,36 +522,36 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   }
 }
 
-function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine}) {
+function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, onStdoutLine}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
     const child = spawn(command, args, {
       detached,
       env: {...process.env, TMPDIR: workspace, TEMP: workspace, TMP: workspace},
-      stdio: ['ignore', onProgressLine ? 'pipe' : 'ignore', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
     let stdoutTail = '';
     let failure;
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8192); });
-    if (onProgressLine) {
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk) => {
-        stdoutTail = (stdoutTail + chunk).slice(-16_384);
-        const lines = stdoutTail.split('\n');
-        stdoutTail = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.startsWith(progressPrefix)) continue;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdoutTail = (stdoutTail + chunk).slice(-16_384);
+      const lines = stdoutTail.split('\n');
+      stdoutTail = lines.pop() ?? '';
+      for (const line of lines) {
+        if (onProgressLine && line.startsWith(progressPrefix)) {
           try {
             onProgressLine(JSON.parse(line.slice(progressPrefix.length)));
           } catch {
             // A malformed progress line must not fail an otherwise healthy render.
           }
         }
-      });
-    }
+        if (onStdoutLine) onStdoutLine(line);
+      }
+    });
     const stop = (error) => {
       if (failure) return;
       failure = error;

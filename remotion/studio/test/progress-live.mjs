@@ -15,6 +15,15 @@ const project = {
   cues: [{text: 'Một nhịp thở', start: 0, words: [{text: 'Một', start: 0}, {text: 'nhịp', start: 0.8}, {text: 'thở', start: 1.6}]}],
 };
 
+// A 3-second clip (matching the project duration) with motion so re-encoding
+// takes long enough to watch the prepare phase advance on the bar instead of
+// freezing at its floor.
+const clipBytes = execFileSync('ffmpeg', [
+  '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=30',
+  '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '3',
+  '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', '-f', 'matroska', 'pipe:1',
+], {encoding: 'buffer'});
+
 const server = await startStudioServer({port: 0});
 const base = `http://127.0.0.1:${server.address().port}`;
 const scratch = await mkdtemp(join(tmpdir(), 'remain-progress-'));
@@ -22,6 +31,7 @@ let samples = [];
 try {
   const data = new FormData();
   data.set('project', JSON.stringify(project));
+  data.set('video', new Blob([clipBytes], {type: 'video/matroska'}), 'sample.mkv');
   const startedUpload = await fetch(`${base}/api/render`, {method: 'POST', body: data});
   if (startedUpload.status !== 202) throw Error(`Render start failed: ${await startedUpload.text()}`);
   const {jobId} = await startedUpload.json();
@@ -31,7 +41,9 @@ try {
     job = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
     if (job.status === 'running') samples.push({...job, at: Date.now() - started});
     else break;
-    await delay(250);
+    // Poll faster than the final muxing burst (~0.5s, 78%->100%) so the bar is
+    // caught approaching completion instead of freezing just below the threshold.
+    await delay(100);
   }
   if (job?.status !== 'done') throw Error(`Render did not finish: ${JSON.stringify(job)}`);
   const file = await fetch(`${base}/api/render/jobs/${jobId}/file`);
@@ -54,6 +66,7 @@ try {
     'Progress must not leak render workspace paths');
 
   const phases = new Set(samples.map(sample => sample.phase));
+  assert.ok(phases.has('prepare'), `Preparation was never reported: ${[...phases]}`);
   assert.ok(phases.has('bundle'), `Bundling was never reported: ${[...phases]}`);
   // The frame loop is reported as 'render' for a moment and then as stitchStage
   // 'encoding'; a poll can legitimately miss the handover, so either counts.
@@ -82,9 +95,15 @@ try {
     assert.ok(overall[i] >= overall[i - 1], `Overall progress went backwards: ${overall}`);
   }
   assert.ok(percent('bundle').every(p => p >= 0.05 && p <= 0.25),
-    `Bundling must stay inside its slice of the bar: ${percent('bundle')}`);
+    `Bundle must stay inside its slice of the bar: ${percent('bundle')}`);
   assert.ok(percent('encoding').every(p => p >= 0.25 && p <= 1),
-    `Rendering must stay inside its slice of the bar: ${percent('encoding')}`);
+    `Frame rendering must stay inside its slice of the bar: ${percent('encoding')}`);
+  // The prepare phase must advance past its floor (not freeze at 5%) and stay
+  // inside its own slice of the bar.
+  assert.ok(percent('prepare').some(p => p > 0.03),
+    `Preparation did not advance past its floor: ${percent('prepare')}`);
+  assert.ok(percent('prepare').every(p => p >= 0.03 && p <= 0.15),
+    `Preparation must stay inside its slice of the bar: ${percent('prepare')}`);
 
   const renderSamples = samples.filter(s => s.phase === 'render' || s.phase === 'encoding' || s.phase === 'muxing');
   assert.ok(renderSamples.every(s => s.totalFrames === 90), 'Render samples must carry the frame count');
