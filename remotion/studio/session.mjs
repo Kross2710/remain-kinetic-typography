@@ -148,6 +148,10 @@ export async function saveSession(db, {record, media, clips = {}, expectedWriteI
             failedKinds.push(key);
             storedMedia[key] = null;
           }
+          // A quota retry must not wipe media that was already stored before this
+          // save (for example after an upgrade): keep the existing blob and only
+          // drop media that never made it into IndexedDB.
+          if (await requestResult(blobs.get(key))) continue;
         }
         // Never leave a different tab's blob under the same logical media id.
         blobs.delete(key);

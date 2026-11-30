@@ -602,7 +602,7 @@ export default function Studio() {
     uploadAbort.current=upload;
     try {
       const data=new FormData();
-      const exportProject=videoMode?{...project,cues,durationInFrames:storedLengthFrames({length,cues})}:project;
+      const exportProject=videoMode?{...project,cues}:project;
       data.set('project',JSON.stringify(validateProject({...exportProject,renderRange})));
       if(audio)data.set('audio',audio.file);
       if(videoTrack) {
@@ -695,7 +695,7 @@ export default function Studio() {
       if(!outcome.committed){supersededContent.current=sessionContent;return;}
       lastSave.current={content:sessionContent,applied:sessionApplied,writeId:outcome.writeId};
       setSessionSavedAt(outcome.record.savedAt);
-      if(outcome.quotaExceeded)setSessionQuota(true);
+      setSessionQuota(outcome.quotaExceeded);
     } catch {
       // A failed autosave must never interrupt editing: the last good session stays.
     } finally {
