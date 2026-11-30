@@ -256,6 +256,72 @@ test('a quota-saved session still restores its project', async () => {
   assert.equal(editor.parseProjectFile(restored.record.json).cues.length, 2);
 });
 
+test('quota replacement never restores a different tab’s old clip under the same id', async () => {
+  const db = await freshDb();
+  const record = videoRecord([clip('a')]);
+  await session.saveSession(db, {record, clips:{a:source('old','old-version')}});
+  const quota = overridePuts(db, (store,key) => {
+    if (store === session.MEDIA_STORE && key === 'clip:a') throw new DOMException('quota','QuotaExceededError');
+  });
+  const outcome = await session.saveSession(quota, {record, clips:{a:source('new','new-version')}});
+  assert.equal(outcome.quotaExceeded, true);
+  assert.equal((await session.loadSession(db)).clips.a, undefined);
+});
+
+test('restored unversioned media remains saved when quota prevents a rewrite', async () => {
+  const db = await freshDb();
+  const record = session.buildSessionRecord({project:projectObject(cues()), cues:cues(), length:300, media:{audio:'old.mp3'}});
+  await session.saveSession(db, {record, media:{audio:{name:'old.mp3',seconds:2,blob:blob('old')}}});
+  const restored = await session.loadSession(db);
+  const quota = overridePuts(db, (store) => {
+    if (store === session.MEDIA_STORE) throw new DOMException('quota','QuotaExceededError');
+  });
+  const outcome = await session.saveSession(quota, {record, media:{audio:restored.media.audio}});
+  assert.equal(outcome.quotaExceeded, false);
+  assert.equal((await session.loadSession(db)).record.media.audio, 'old.mp3');
+  assert.equal(await (await session.loadSession(db)).media.audio.blob.text(), 'old');
+});
+
+test('a stale restored legacy blob cannot replace another tab’s newer blob on quota', async () => {
+  const db = await freshDb();
+  const record = videoRecord([clip('a')]);
+  await session.saveSession(db, {record, clips:{a:source('old')}});
+  const old = (await session.loadSession(db)).clips.a;
+  await session.saveSession(db, {record, clips:{a:source('new','v2')}});
+  const quota = overridePuts(db, (store) => {
+    if (store === session.MEDIA_STORE) throw new DOMException('quota','QuotaExceededError');
+  });
+  assert.equal((await session.saveSession(quota, {record, clips:{a:old}})).quotaExceeded, true);
+  assert.equal((await session.loadSession(db)).clips.a, undefined);
+});
+
+test('commit quota retry preserves a restored unversioned clip', async () => {
+  const db = await freshDb();
+  const record = videoRecord([clip('a')]);
+  await session.saveSession(db, {record, clips:{a:source('old')}});
+  const old = (await session.loadSession(db)).clips.a;
+  let failed = false;
+  const quota = overridePuts(db, (store) => {
+    if (store === session.SESSION_STORE && !failed) { failed = true; throw new DOMException('quota','QuotaExceededError'); }
+  });
+  const outcome = await session.saveSession(quota, {record, clips:{a:old}});
+  assert.equal(outcome.quotaExceeded, true);
+  assert.equal(await (await session.loadSession(db)).clips.a.blob.text(), 'old');
+  assert.equal((await session.saveSession(db, {record, clips:(await session.loadSession(db)).clips})).quotaExceeded, false);
+});
+
+test('quota notice survives a project-only save until missing media is saved or removed', async () => {
+  const db = await freshDb();
+  const record = session.buildSessionRecord({project:projectObject(cues()), cues:cues(), length:300, media:{audio:'a.mp3'}});
+  const quota = overridePuts(db, (store) => {
+    if (store === session.MEDIA_STORE) throw new DOMException('quota','QuotaExceededError');
+  });
+  const audio = {name:'a.mp3',seconds:2,blob:blob('audio'),version:'v1'};
+  assert.equal((await session.saveSession(quota, {record, media:{audio}})).quotaExceeded, true);
+  assert.equal((await session.saveSession(db, {record})).quotaExceeded, true);
+  assert.equal((await session.saveSession(db, {record, media:{audio}})).quotaExceeded, false);
+});
+
 test('the running job id lives in sessionStorage scope', () => {
   const store = new Map();
   const storage = {setItem: (k, v) => store.set(k, v), getItem: (k) => store.get(k) ?? null, removeItem: (k) => store.delete(k)};

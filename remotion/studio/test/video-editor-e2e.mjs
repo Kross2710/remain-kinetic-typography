@@ -93,8 +93,23 @@ try {
   assert.ok(amplitude(440,4800,36000)>.04&&amplitude(770,4800,36000)>.04,'Music and enabled clip audio must mix');
   assert.ok(amplitude(440,52000,78000)>.04&&amplitude(660,52000,78000)<.01,'Muted clip must not replace music');
   const missing=await browser.newPage();
+  await missing.addInitScript(()=>{
+    const originalFetch=window.fetch;
+    window.fetch=(input,init)=>{
+      if (String(input).endsWith('/api/render') && init?.body instanceof FormData) {
+        window.__exportProject=init.body.get('project');
+      }
+      return originalFetch(input,init);
+    };
+  });
   await missing.goto(page.url());
-  await missing.locator('#project-file').setInputFiles(jsonPath);
+  // The source-clock lyric remains beyond the shortened video timeline.
+  // Check the actual upload as well as the output: the server independently
+  // clamps video duration, which would otherwise mask a client regression.
+  const lateCue={text:'Late',start:5,words:[{text:'Late',start:5}],
+    attachment:{end:6,segments:[{clipId:json.videoTrack[0].id,offsetFrames:0}]}};
+  await missing.locator('#project-file').setInputFiles({name:'late-lyric.json',mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify({...json,cues:[lateCue]}))});
   await missing.waitForFunction(()=>document.querySelector('#timeline')?.max==='84');
   assert.equal(await missing.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true);
   await missing.locator('#audio-file').setInputFiles(audio);
@@ -104,6 +119,17 @@ try {
     await missing.locator(`[data-video-media-id="${clip.mediaId}"]`).waitFor({state:'detached'});
   }
   assert.equal(await missing.getByRole('button',{name:'Xuất MP4',exact:true}).isEnabled(),true);
+  const requestPromise=missing.waitForRequest(request=>request.url().endsWith('/api/render') && request.method()==='POST');
+  const lateDownload=missing.waitForEvent('download',{timeout:120_000});
+  lateDownload.catch(()=>{}); // Preserve assertion failures if cleanup closes the page.
+  await missing.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+  await requestPromise;
+  const submitted=JSON.parse(await missing.evaluate(()=>window.__exportProject));
+  assert.equal(submitted.durationInFrames,85,'Upload duration must end at the final clip');
+  assert.deepEqual(submitted.cues,[lateCue],'Export must preserve source-clock lyric timing');
+  const lateMp4=await (await lateDownload).path();
+  const lateStreams=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',lateMp4])).streams;
+  assert.equal(Number(lateStreams.find(s=>s.codec_type==='video').nb_frames),85,'Rendered video must end at the final clip');
   assert.deepEqual(errors,[]);
   if(process.env.STUDIO_ACCEPTANCE_DIR)await copyFile(mp4,join(process.env.STUDIO_ACCEPTANCE_DIR,'remain-m1-three-clips.mp4'));
   console.log('Verified three sources, ripple trim/split/reorder/delete/undo, local reload/relink and an 85-frame lyrics-free H.264/AAC export with exact cuts and mixed audio.');

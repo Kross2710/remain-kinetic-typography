@@ -81,6 +81,8 @@ const clipMediaPrefix = 'clip:';
 const stores = [SESSION_STORE, MEDIA_STORE];
 const isClipKey = key => typeof key === 'string' && key.startsWith(clipMediaPrefix);
 const clipIds = record => new Set((JSON.parse(record.json).videoTrack ?? []).map(clip => clip.mediaId));
+// A token for a blob read from an older snapshot with no attachment version.
+const legacyVersion = (writeId, key) => `legacy:${JSON.stringify([writeId, key])}`;
 
 // Request-level quota errors can be handled without aborting the whole save.
 async function putMedia(store, key, entry) {
@@ -126,6 +128,7 @@ export async function saveSession(db, {record, media, clips = {}, expectedWriteI
       }
       replaced = previousId;
       const versions = new Map(Object.entries(previous?.attachmentVersions ?? {}));
+      const missing = new Set(previous?.quotaMissing ?? []);
       const storedMedia = {...record.media};
       const failedKinds = [];
       let quotaExceeded = metadataOnly;
@@ -135,30 +138,43 @@ export async function saveSession(db, {record, media, clips = {}, expectedWriteI
           versions.delete(key);
         }
       }
+      for (const key of missing) {
+        if (isClipKey(key) && !attachments.has(key)) missing.delete(key);
+      }
       for (const [key, entry] of attachments) {
-        if (entry?.version && versions.get(key) === entry.version) continue;
+        if (entry?.version && versions.get(key) === entry.version) { missing.delete(key); continue; }
+        if (entry?.version === legacyVersion(previousId, key) && !versions.has(key)) {
+          const stored = await requestResult(blobs.get(key));
+          if (stored?.blob && !stored.version) {
+            versions.set(key, entry.version);
+            missing.delete(key);
+            continue;
+          }
+        }
         if (entry && !metadataOnly && await putMedia(blobs, key, entry)) {
           if (entry.version) versions.set(key, entry.version);
           else versions.delete(key);
+          missing.delete(key);
           continue;
         }
         if (entry) {
           quotaExceeded = true;
+          missing.add(key);
           if (MEDIA_KINDS.includes(key)) {
             failedKinds.push(key);
             storedMedia[key] = null;
           }
-          // A quota retry must not wipe media that was already stored before this
-          // save (for example after an upgrade): keep the existing blob and only
-          // drop media that never made it into IndexedDB.
-          if (await requestResult(blobs.get(key))) continue;
-        }
+        } else if (!isClipKey(key)) missing.delete(key);
         // Never leave a different tab's blob under the same logical media id.
         blobs.delete(key);
         versions.delete(key);
       }
+      for (const key of missing) {
+        quotaExceeded = true;
+        if (MEDIA_KINDS.includes(key)) storedMedia[key] = null;
+      }
       const result = {...record, media: storedMedia};
-      projects.put({...result, writeId, attachmentVersions: Object.fromEntries(versions)}, SESSION_KEY);
+      projects.put({...result, writeId, attachmentVersions: Object.fromEntries(versions), quotaMissing: [...missing]}, SESSION_KEY);
       await complete;
       return {committed: true, writeId, quotaExceeded, failedKinds, record: result};
     } catch (error) {
@@ -196,9 +212,13 @@ export async function loadSession(db, {pruneLegacyOrphans = false} = {}) {
     Promise.all(Array.from(ids, async id => [id, await requestResult(blobs.get(clipMediaPrefix + id))])),
   ]);
   await complete;
+  const versioned = (entry, key) => entry?.blob && !entry.version
+    ? {...entry, version: record.attachmentVersions?.[key] ?? legacyVersion(record.writeId ?? null, key)}
+    : entry;
   const media = Object.fromEntries(legacy);
+  for (const kind of MEDIA_KINDS) media[kind] = versioned(media[kind], MEDIA_KEYS[kind]);
   return {record: {version: record.version ?? SESSION_VERSION, json: record.json, savedAt: record.savedAt ?? null, view: record.view ?? null, media: record.media ?? mediaNames(media)}, media,
-    clips: Object.fromEntries(clips.filter(([,entry]) => entry?.blob)), writeId: record.writeId ?? null};
+    clips: Object.fromEntries(clips.filter(([,entry]) => entry?.blob).map(([id, entry]) => [id, versioned(entry, clipMediaPrefix + id)])), writeId: record.writeId ?? null};
 }
 
 export async function clearSession(db) {
