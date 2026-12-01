@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
-import {access, writeFile} from 'node:fs/promises';
+import {access, chmod, readdir, rm, stat, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {request} from 'node:http';
 import {networkInterfaces} from 'node:os';
 import test from 'node:test';
@@ -683,6 +684,31 @@ test('removes a finished video that nobody downloads', async (t) => {
   assert.equal(gone.status, 404, 'An abandoned video must expire from the RAM-backed temp dir');
   await gone.json();
   await waitForRemoval(workspace);
+});
+
+test('a failed post-render cleanup cannot fail a successful render or delete its MP4', async (t) => {
+  let workspace;
+  const base = await studio(t, {render: async (job) => {
+    workspace = job.workspace;
+    await render(job); // writes clip.mp4
+    // Simulate transient render artifacts (normalized media, bundle, job file),
+    // then make the workspace read-only so the cleanup's `rm` fails with EACCES.
+    await writeFile(join(workspace, 'normalized-audio.wav'), Buffer.from('transient'));
+    await writeFile(join(workspace, 'bundle.js'), Buffer.from('transient'));
+    await chmod(workspace, 0o555);
+  }});
+  const jobId = await startJob(base);
+  const job = await waitForStatus(base, jobId, 'done');
+  assert.equal(job.status, 'done', 'A cleanup failure must not mark a successful render as failed');
+  assert.equal(job.error, undefined);
+  const entries = await readdir(workspace);
+  assert.ok(entries.includes('clip.mp4'), 'The produced MP4 must not be deleted by a failed cleanup');
+  assert.equal((await stat(join(workspace, 'clip.mp4'))).size, mp4.length);
+  // The server could not remove the read-only workspace; clean it up ourselves.
+  t.after(async () => {
+    try { await chmod(workspace, 0o755); } catch { /* already gone */ }
+    await rm(workspace, {recursive: true, force: true});
+  });
 });
 
 test('refuses to cancel an unknown, finished, or cross-origin job', async (t) => {
