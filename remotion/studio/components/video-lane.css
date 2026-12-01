@@ -25,6 +25,18 @@
 .video-edit-trim-form label {display:flex; align-items:center; gap:4px; color:var(--muted);}
 .video-edit-trim-form input {inline-size:8ch; color:var(--ink);}
 .video-edit-relink {color:var(--accent);}
+.video-edit-speed, .video-edit-effects {display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; min-width:0; max-width:100%;}
+.video-edit-speed-presets {display:flex; flex-wrap:wrap; gap:4px;}
+.video-edit-speed-preset {border:1px solid #54444c; background:#3c334e; color:var(--ink); cursor:pointer; border-radius:4px;}
+.video-edit-speed-preset[aria-pressed="true"] {box-shadow:inset 0 0 0 1px var(--accent); background:#4a3d5c;}
+.video-edit-speed-slider {display:flex; align-items:center; gap:8px; flex:1 1 240px; min-width:0;}
+.video-edit-speed-slider input {flex:1; min-width:0; height:24px; cursor:pointer;}
+.video-edit-speed-value {min-width:3ch; text-align:right; color:var(--accent); font-variant-numeric:tabular-nums;}
+.video-edit-effects {flex-basis:100%; display:grid; grid-template-columns:repeat(auto-fill, minmax(230px,1fr)); gap:5px 12px;}
+.video-edit-effect {display:flex; align-items:center; gap:8px; min-width:0;}
+.video-edit-effect span {min-width:72px; flex-shrink:0; color:var(--muted);}
+.video-edit-effect input {flex:1; min-width:0; height:22px; cursor:pointer;}
+.video-edit-effect small {min-width:3ch; text-align:right; color:var(--ink); font-variant-numeric:tabular-nums;}
 @media (pointer:coarse) {
   .video-edit-controls :is(button,select,input[type=number]) {min-height:44px;}
 }
