@@ -373,8 +373,14 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         signal: job.controller.signal, report});
       // Normalized media, the bundle and the worker job file are transient: only
       // the MP4 survives, and only until it is downloaded or the TTL expires.
-      for (const entry of await readdir(job.dir)) {
-        if (entry !== 'clip.mp4') await rm(join(job.dir, entry), {recursive: true, force: true});
+      // Cleanup is best-effort: a failed `rm` must never fail an already
+      // produced render or delete its output.
+      try {
+        for (const entry of await readdir(job.dir)) {
+          if (entry !== 'clip.mp4') await rm(join(job.dir, entry), {recursive: true, force: true});
+        }
+      } catch (error) {
+        console.error('Studio render cleanup failed:', error);
       }
       job.status = 'done';
       job.phase = 'done';
