@@ -1,7 +1,7 @@
 import {useRef,useState,type PointerEvent} from 'react';
 import {timeToX,type View} from '../editor.mjs';
 import {FPS} from '../project.mjs';
-import {clipSpans,type VideoClip} from '../video-track.mjs';
+import {clipSpans,type VideoClip,type VideoClipEffects} from '../video-track.mjs';
 import './video-lane.css';
 
 export type VideoEdits={
@@ -13,11 +13,26 @@ export type VideoEdits={
   onDelete: (id:string)=>void;
   onMute: (id:string,muted:boolean)=>void;
   onRelink: (mediaId:string,file:File)=>void;
+  onSpeed: (id:string,playbackRate:number)=>void;
+  onEffects: (id:string,effects:VideoClipEffects)=>void;
 };
 
 type Span=ReturnType<typeof clipSpans>[number];
 type Mode='move'|'in'|'out';
 type Drag={pointerId:number;startX:number;pxPerSec:number;spans:Span[];index:number;mode:Mode;moved:boolean};
+
+const SPEED_PRESETS=[0.5,1,1.5,2,3,4];
+const VIDEO_EFFECTS:[keyof VideoClipEffects,string,number,number,number,number][]=[
+  ['brightness','Độ sáng',0.1,3,0.1,1],
+  ['contrast','Tương phản',0.1,3,0.1,1],
+  ['saturation','Bão hòa',0,3,0.1,1],
+  ['hue','Hue',0,360,1,0],
+  ['temperature','Nhiệt độ',-10,10,1,0],
+  ['grayscale','Đen trắng',0,1,0.1,0],
+  ['blur','Mờ',0,20,0.1,0],
+  ['glow','Glow',0,10,0.1,0],
+  ['vignette','Vignette',0,100,1,0],
+];
 
 function reorderAt({spans,index}:Drag,deltaFrames:number) {
   const clip=spans[index];
@@ -151,6 +166,8 @@ export function VideoClipControls({edits,clip,frame,onSelect}:{
   const index=edits.clips.findIndex(c=>c.id===clip.id);
   const canSplit=Number.isSafeInteger(frame) && clip.startFrame<frame && frame<clip.endFrame;
   const missing=edits.missing.has(clip.mediaId);
+  const rate=clip.playbackRate ?? 1;
+  const effects=clip.effects ?? {};
   return <div className="video-edit-controls" role="group" aria-label="Chỉnh sửa clip video">
     <div className="video-edit-actions">
       <select aria-label="Clip video" value={clip.id} onChange={e=>onSelect(e.currentTarget.value)}>
@@ -173,6 +190,29 @@ export function VideoClipControls({edits,clip,frame,onSelect}:{
             if (file) edits.onRelink(clip.mediaId,file);
           }}/>
       </>}
+    </div>
+    <div className="video-edit-speed" role="group" aria-label="Tốc độ clip">
+      <div className="video-edit-speed-presets">
+        {SPEED_PRESETS.map(preset=>(
+          <button key={preset} type="button" className="video-edit-speed-preset"
+            aria-pressed={preset===rate} onClick={()=>edits.onSpeed(clip.id,preset)}>{preset}x</button>
+        ))}
+      </div>
+      <label className="video-edit-speed-slider">
+        <span className="video-edit-speed-value">{rate}x</span>
+        <input type="range" min={0.25} max={4} step={0.1} value={rate}
+          onChange={e=>edits.onSpeed(clip.id,Number(e.currentTarget.value))}/>
+      </label>
+    </div>
+    <div className="video-edit-effects" role="group" aria-label="Hiệu ứng video">
+      {VIDEO_EFFECTS.map(([key,label,min,max,step,neutral])=>(
+        <label key={key} className="video-edit-effect">
+          <span>{label}</span>
+          <input type="range" min={min} max={max} step={step} value={effects[key] ?? neutral}
+            onChange={e=>edits.onEffects(clip.id,{...effects,[key]:Number(e.currentTarget.value)})}/>
+          <small>{effects[key] ?? neutral}</small>
+        </label>
+      ))}
     </div>
     <PreciseTrim key={clip.id} clip={clip} onTrim={edits.onTrim}/>
   </div>;
