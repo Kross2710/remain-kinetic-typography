@@ -19,7 +19,7 @@ function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared}: {cue:Cue;pr
   const incoming=aurora?smooth(offset/effect.entry):1;
   const word=activeAt([cue],time)[1];
   const motion=exit ?? 0;
-  const driftPx=exit===undefined&&shared?.drift!=null?shared.drift*size:0;
+  const driftPx=shared?.drift!=null?shared.drift*size:0;
   const entry=shared?.entry;
   const replacesEntry=Boolean(entry || shared?.ink);
   const blur=(entry?.blur ?? 0)+motion*4;
