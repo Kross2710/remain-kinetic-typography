@@ -50,16 +50,17 @@ export function EffectsPanel(p:Props) {
       <legend className="px-1 font-medium">Hiệu ứng dùng chung</legend>
       {(Object.keys(MOTION_LIBRARY) as MotionId[]).map(id=>{
         const entry=MOTION_LIBRARY[id];
+        const driftLocked=id==='drift'&&effect.preset==='whisper';
         if(activeScope==='project')return <label key={id} className="flex min-h-[44px] items-center gap-2">
-          <input type="checkbox" checked={p.effect.motion?.[id]===true} onChange={e=>p.onMotion(id,e.target.checked,'project')}/>{entry.label}
+          <input type="checkbox" checked={p.effect.motion?.[id]===true} disabled={driftLocked} onChange={e=>p.onMotion(id,e.target.checked,'project')}/>{entry.label}
         </label>;
         if(id==='flow')return null;
         const current=p.lineMotion?.[id];
-        return <label key={id} className="grid gap-1">{entry.label}<select value={current===undefined?'inherit':current?'on':'off'} onChange={e=>p.onMotion(id,e.target.value==='inherit'?undefined:e.target.value==='on','line')}>
+        return <label key={id} className="grid gap-1">{entry.label}<select value={current===undefined?'inherit':current?'on':'off'} disabled={driftLocked} onChange={e=>p.onMotion(id,e.target.value==='inherit'?undefined:e.target.value==='on','line')}>
           <option value="inherit">Theo project ({p.effect.motion?.[id]?'bật':'tắt'})</option><option value="on">Bật cho dòng này</option><option value="off">Tắt cho dòng này</option>
         </select></label>;
       })}
-      <p className="hint">Hiệu ứng dùng được với Classic, Aurora và Whisper. Trôi nhẹ giữ khung chữ sống khi giữ câu. Thấm mực thay hiệu ứng vào chữ trên dòng hook.</p>
+      <p className="hint">Hiệu ứng dùng được với Classic, Aurora và Whisper. Trôi nhẹ chỉ áp dụng cho Classic và Aurora (không hiệu lực với Whisper). Thấm mực thay hiệu ứng vào chữ trên dòng hook.</p>
     </fieldset>
     </>}
     <Button type="button" variant="outline" aria-pressed={p.hook===true} disabled={!p.lineLabel} onClick={p.onToggleHook} className="h-auto min-h-[44px] whitespace-normal">
