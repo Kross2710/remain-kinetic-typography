@@ -89,13 +89,17 @@ try {
     await page.screenshot({path:process.env.STUDIO_SYNC_MOBILE_SCREENSHOT});
     await page.setViewportSize({width:1440,height:900});
   }
-  await page.getByLabel('Phạm vi xuất').selectOption('range');
+  await exportButton.click();
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  const submitExport=exportDialog.getByRole('button',{name:'Xuất MP4',exact:true});
+  await exportDialog.getByLabel('Phạm vi xuất').selectOption('range');
   await page.getByLabel('Bắt đầu (giây)').fill('3');
   await page.getByLabel('Kết thúc (giây)').fill('5');
   assert.match(await page.locator('#render-duration').innerText(),/2\.00s/);
   await page.getByLabel('Kết thúc (giây)').fill('2');
-  assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true);
+  assert.equal(await submitExport.isDisabled(),true);
   await page.getByLabel('Kết thúc (giây)').fill('5');
+  await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   if (!process.env.STUDIO_PREVIEW_ONLY) {
     await openTab('Media');
     await page.getByRole('button',{name:'Gỡ nhạc'}).click();
@@ -104,7 +108,7 @@ try {
     async function save(name) {
       const response=page.waitForResponse(r=>r.url().endsWith('/api/render') && r.request().method()==='POST',{timeout:360_000});
       const download=page.waitForEvent('download',{timeout:360_000});
-      await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+      await submitExport.click();
       const result=await response;
       if (!result.ok()) throw Error(`Export HTTP ${result.status()}: ${await result.text()}`);
       const file=join(scratch,name);
@@ -114,6 +118,7 @@ try {
     function meta(file) {
       return JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',file],{encoding:'utf8'})).streams;
     }
+    await exportButton.click();
     const part=await save('part.mp4');
     const rangeStreams=meta(part);
     assert.equal(rangeStreams.find(stream=>stream.codec_type==='video').nb_frames,'60');
@@ -121,10 +126,12 @@ try {
     assert.ok(pixel[2]>pixel[0]+90,`First exported scene should be blue, got RGB ${[...pixel]}`);
     const vol=execFileSync('ffmpeg',['-v','error','-i',part,'-f','s16le','-ac','1','-ar','8000','-']);
     assert.ok(vol.some(x=>x!==0),'Video soundtrack should be preserved');
-    await page.getByLabel('Phạm vi xuất').selectOption('all');
+
     await page.locator('#audio-file').setInputFiles(audio);
     await page.locator('.filename').getByText('long-track.mp3',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Gỡ video'}).click();
+    await exportButton.click();
+    await exportDialog.getByLabel('Phạm vi xuất').selectOption('all');
     const full=await save('full.mp4');
     assert.equal(meta(full).find(stream=>stream.codec_type==='video').nb_frames,'960');
     console.log('Actual MP4s verified: selected blue section (60 frames, original video audio) and full long track (960 frames).');

@@ -175,6 +175,7 @@ try {
     const download = page.waitForEvent('download',{timeout:240_000});
     const response = page.waitForResponse(r=>new URL(r.url()).pathname==='/api/render' && r.request().method()==='POST',{timeout:240_000});
     await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    await page.getByRole('dialog',{name:'Thiết lập xuất video'}).getByRole('button',{name:'Xuất MP4',exact:true}).click();
     const result = await response;
     if(!result.ok()) throw Error(`Export HTTP ${result.status()}: ${await result.text()}`);
     await (await download).saveAs(output);

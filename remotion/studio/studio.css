@@ -25,7 +25,6 @@
 #timeline{position:absolute;top:0;inset-inline-end:0;width:calc(100% - var(--label-w) - var(--label-gap));height:var(--ruler-h);opacity:0;pointer-events:none}
 #timeline:focus-visible{opacity:1;background:var(--well);border-radius:3px;z-index:1}
 footer{justify-content:space-between;min-height:43px;gap:12px;color:var(--muted);font-size:12px}.error{color:#ffb6ac}
-.export-options{margin-top:12px;padding:5px 13px 12px;border:1px solid var(--line);background:var(--panel)}.export-options output{color:var(--accent);font:12px var(--mono)}.export-options .error{margin-top:8px;font-size:12px}.range-fields>div{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px}.range-fields label{display:grid;gap:3px;font-size:12px;color:var(--muted)}.range-fields input{min-height:36px}.render-progress{display:grid;gap:5px;margin-top:6px}.render-progress progress{-webkit-appearance:none;appearance:none;width:100%;height:12px;border:1px solid var(--line);border-radius:3px;background:var(--well)}.render-progress progress::-webkit-progress-bar{background:var(--well);border-radius:2px}.render-progress progress::-webkit-progress-value{background:var(--accent);border-radius:2px}.render-progress progress::-moz-progress-bar{background:var(--accent);border-radius:2px}.render-progress span{font:11px var(--mono);color:var(--muted)}
 .lyric-track button[data-complete]{border-color:#79ae95;background:#26372f;color:#e1f1e7}
 .lyric-track button[data-complete].live{background:#674b2d;color:#fff0d7}
 .lyric-track button[data-selected]{text-decoration:underline;text-underline-offset:3px}

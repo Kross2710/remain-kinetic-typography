@@ -41,6 +41,8 @@ try {
   const openTab = name => page.getByRole('tab', {name, exact: true}).click();
   const slider = page.getByRole('slider', {name: 'Vị trí timeline'});
   const exportButton = page.getByRole('button', {name: 'Xuất MP4', exact: true});
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  const submitExport=exportDialog.getByRole('button',{name:'Xuất MP4',exact:true});
   const cancelButton = page.getByRole('button', {name: 'Huỷ render', exact: true});
   const stripWidth = () => page.locator('.timeline-viewport .track-strip').evaluate(el => el.getBoundingClientRect().width);
   const footer = () => page.locator('footer div[role="status"], footer div[role="alert"]').innerText();
@@ -98,9 +100,9 @@ try {
   // ---- 3. cancel works on a job re-attached after a reload ------------------
   const noDownload = page.waitForEvent('download', {timeout: 5_000}).then(() => 'downloaded', () => 'none');
   await exportButton.click();
+  await submitExport.click();
   await page.locator('.render-progress').waitFor({timeout: 30_000});
   await page.reload();
-  await exportButton.waitFor();
   await page.locator('.render-progress').waitFor({timeout: 30_000});
   await cancelButton.click();
   await page.locator('.render-progress').waitFor({state: 'detached', timeout: 20_000});
@@ -114,10 +116,11 @@ try {
     await route.fulfill({status: 202, contentType: 'application/json', body: JSON.stringify({jobId: 'held'})}).catch(() => {});
   });
   await exportButton.click();
-  await cancelButton.waitFor();
-  await cancelButton.click();
-  await page.locator('.render-progress').waitFor({state: 'detached', timeout: 20_000});
-  assert.match(await footer(), /Đã huỷ trước khi render bắt đầu/, 'an upload-only export must be cancellable');
+  await submitExport.click();
+  await exportDialog.getByRole('button',{name:'Huỷ tải lên'}).click();
+  assert.match(await exportDialog.getByRole('alert').innerText(), /Đã huỷ trước khi render bắt đầu/);
+  assert.equal(await submitExport.isEnabled(),true);
+  await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   await exportButton.waitFor();
   await page.unroute('**/api/render');
 
