@@ -49,18 +49,14 @@ try{
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
     assert.equal(await slider.inputValue(),String(frame));
   }
-  await tab('Hiệu ứng');
-  const panel=page.getByRole('group',{name:'Hiệu ứng dùng chung'});
-  for(const option of await panel.getByRole('checkbox').all())await option.check();
-  await page.getByLabel('Preset chữ').selectOption('aurora');
-
   // Frame 295 (t=9.83s): the first line is active and fully drifted.
   await seek(295);
   const activeTransform=await page.locator('[data-lyric-preset="aurora"]').first().evaluate(el=>el.style.transform);
   // Frame 300 (t=10.00s): the first line is now outgoing. It must start from the
   // drifted pose, not the centre.
   await seek(300);
-  const outgoing=page.locator('[data-outgoing-lyric="true"]').first();
+  assert.equal(await page.locator('[data-shared-flow]').count(),0,'Aurora transition runs with lyric flow off');
+  const outgoing=page.locator('[data-outgoing-lyric="true"]');
   assert.equal(await outgoing.count(),1,'An outgoing line is rendered at the transition');
   const outgoingTransform=await outgoing.evaluate(el=>el.style.transform);
 
