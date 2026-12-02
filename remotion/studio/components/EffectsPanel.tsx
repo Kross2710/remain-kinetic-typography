@@ -55,11 +55,12 @@ export function EffectsPanel(p:Props) {
         </label>;
         if(id==='flow')return null;
         const current=p.lineMotion?.[id];
-        return <label key={id} className="grid gap-1">{entry.label}<select value={current===undefined?'inherit':current?'on':'off'} onChange={e=>p.onMotion(id,e.target.value==='inherit'?undefined:e.target.value==='on','line')}>
+        const driftLocked=id==='drift'&&effect.preset==='whisper';
+        return <label key={id} className="grid gap-1">{entry.label}<select value={current===undefined?'inherit':current?'on':'off'} disabled={driftLocked} onChange={e=>p.onMotion(id,e.target.value==='inherit'?undefined:e.target.value==='on','line')}>
           <option value="inherit">Theo project ({p.effect.motion?.[id]?'bật':'tắt'})</option><option value="on">Bật cho dòng này</option><option value="off">Tắt cho dòng này</option>
         </select></label>;
       })}
-      <p className="hint">Hiệu ứng dùng được với Classic, Aurora và Whisper. Thấm mực thay hiệu ứng vào chữ trên dòng hook.</p>
+      <p className="hint">Hiệu ứng dùng được với Classic, Aurora và Whisper. Trôi nhẹ chỉ áp dụng cho các dòng dùng Classic hoặc Aurora. Thấm mực thay hiệu ứng vào chữ trên dòng hook.</p>
     </fieldset>
     </>}
     <Button type="button" variant="outline" aria-pressed={p.hook===true} disabled={!p.lineLabel} onClick={p.onToggleHook} className="h-auto min-h-[44px] whitespace-normal">

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PRESETS, validateEffect, validateMotion, resolveMotion} from '../effects.mjs';
-import {karaokeFill,webEntry,wordRise,inkFrame,webFlowOffset,webFlowPast} from '../shared-motion.mjs';
+import {karaokeFill,holdDrift,lineDrift,webEntry,wordRise,inkFrame,webFlowOffset,webFlowPast} from '../shared-motion.mjs';
 import {parseProjectFile,serializeProject} from '../editor.mjs';
 
 const make=(preset,motion)=>({...PRESETS[preset],motion});
@@ -9,8 +9,8 @@ const make=(preset,motion)=>({...PRESETS[preset],motion});
 test('shared motion inherits across presets, with explicit per-cue off and project-only flow',()=>{
   const base=make('classic',{enter:true,wipe:true,flow:true});
   const local={wipe:false,ink:true};
-  assert.deepEqual(resolveMotion(base,local),{enter:true,wipe:false,ink:true,flow:true});
-  assert.deepEqual(resolveMotion(make('whisper',base.motion),{wipe:true}),{enter:true,wipe:true,ink:false,flow:true});
+  assert.deepEqual(resolveMotion(base,local),{enter:true,wipe:false,ink:true,drift:false,flow:true});
+  assert.deepEqual(resolveMotion(make('whisper',base.motion),{wipe:true}),{enter:true,wipe:true,ink:false,drift:false,flow:true});
 });
 
 test('motion settings survive project JSON and API validation without changing legacy effect data',()=>{
@@ -30,7 +30,7 @@ test('rejects unknown motion ids, non-booleans, per-line flow',()=>{
   assert.throws(()=>validateMotion({flow:true},'line'),/project/i);
   const web=make('web-match',{wipe:true});
   assert.deepEqual(validateEffect(web),web,'Saved settings can survive a trip through Web Match');
-  assert.deepEqual(resolveMotion(web,{ink:true}),{enter:false,wipe:false,ink:false,flow:false});
+  assert.deepEqual(resolveMotion(web,{ink:true}),{enter:false,wipe:false,ink:false,drift:false,flow:false});
 });
 
 
@@ -70,4 +70,33 @@ test('Outgoing lines preserve fade and blur through closely spaced cue boundarie
   const settled=webFlowPast([1,1.22],12);
   assert.equal(settled.opacity,.47);
   assert.equal(settled.zoom,.9);
+});
+
+test('hold drift is zero during entry and eases into a bounded upward float',()=>{
+  assert.equal(holdDrift(0,1.2),0);
+  assert.equal(holdDrift(1.2,1.2),0);
+  assert.equal(holdDrift(1.19,1.2),0,'Zero before the entry settles');
+  const saturated=holdDrift(7.2,1.2); // 6s past entry -> fully eased
+  assert.ok(saturated<0 && saturated>-.2,'Saturates below the -0.2 em cap');
+  const mid=holdDrift(4.2,1.2); // 3s past entry
+  assert.ok(mid>saturated && mid<0,'Eases in without overshooting');
+});
+
+test('drift-only: hold drift is anchored to the base preset default entry',()=>{
+  const effect=PRESETS.aurora; // entry .65s, stagger .045s
+  const wordCount=10;
+  const entryEnd=effect.entry+(wordCount-1)*effect.stagger;
+  assert.equal(lineDrift(0,undefined,effect,wordCount),0,'zero while the first words are still entering');
+  assert.equal(lineDrift(entryEnd,undefined,effect,wordCount),0,'zero while the last word is still entering');
+  assert.ok(lineDrift(entryEnd+1,undefined,effect,wordCount)<0,'eases in only after the entry settles');
+  assert.equal(lineDrift(0,1.25,effect,wordCount),0,'a shared entry end takes precedence over the default entry');
+});
+
+test('drift is a recognised text motion that round-trips through the project file',()=>{
+  const base=make('classic',{drift:true});
+  assert.deepEqual(validateEffect(base),base);
+  assert.deepEqual(resolveMotion(base),{enter:false,wipe:false,ink:false,drift:true,flow:false});
+  const p={width:720,height:1280,durationInFrames:60,effect:base,cues:[{text:'Trôi nhẹ',start:0,words:[{text:'Trôi',start:0},{text:'nhẹ',start:0.2}]}]};
+  const decoded=parseProjectFile(serializeProject({project:p}));
+  assert.equal(decoded.effect.motion.drift,true);
 });

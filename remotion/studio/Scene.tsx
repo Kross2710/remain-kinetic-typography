@@ -19,11 +19,12 @@ function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared}: {cue:Cue;pr
   const incoming=aurora?smooth(offset/effect.entry):1;
   const word=activeAt([cue],time)[1];
   const motion=exit ?? 0;
+  const driftPx=shared?.drift!=null?shared.drift*size:0;
   const entry=shared?.entry;
   const replacesEntry=Boolean(entry || shared?.ink);
   const blur=(entry?.blur ?? 0)+motion*4;
-  return <div data-shared-entry={entry?true:undefined} data-lyric-preset={exit===undefined?effect.preset:undefined} data-outgoing-lyric={exit!==undefined?true:undefined} aria-label={exit===undefined?cue.text:undefined} aria-hidden={exit!==undefined?true:undefined}
-    style={{gridArea:'1 / 1',position:'relative',zIndex:exit!==undefined?0:1,width:'88%',textAlign:'center',fontSize:size,fontFamily:FONT_STACKS[effect.font],lineHeight:1.12,letterSpacing:'-.045em',overflowWrap:'anywhere',textShadow:hasVideo?'0 2px 10px #000b':undefined,opacity:(1-motion)*(entry?.opacity ?? 1),filter:blur?`blur(${blur}px)`:undefined,transform:replacesEntry?`translateY(${(entry?.lift ?? 0)-motion*.9*size}px) scale(${(entry?.zoom ?? 1)*(1-motion*.09)})`:aurora||motion?`translateY(${((1-incoming)*.14-motion*.9)*size}px) scale(${1-motion*.09})`:undefined}}>
+  return <div data-motion-drift={shared?.drift!=null?true:undefined} data-shared-entry={entry?true:undefined} data-lyric-preset={exit===undefined?effect.preset:undefined} data-outgoing-lyric={exit!==undefined?true:undefined} aria-label={exit===undefined?cue.text:undefined} aria-hidden={exit!==undefined?true:undefined}
+    style={{gridArea:'1 / 1',position:'relative',zIndex:exit!==undefined?0:1,width:'88%',textAlign:'center',fontSize:size,fontFamily:FONT_STACKS[effect.font],lineHeight:1.12,letterSpacing:'-.045em',overflowWrap:'anywhere',textShadow:hasVideo?'0 2px 10px #000b':undefined,opacity:(1-motion)*(entry?.opacity ?? 1),filter:blur?`blur(${blur}px)`:undefined,transform:replacesEntry?`translateY(${(entry?.lift ?? 0)-motion*.9*size+driftPx}px) scale(${(entry?.zoom ?? 1)*(1-motion*.09)})`:aurora||motion?`translateY(${((1-incoming)*.14-motion*.9)*size+driftPx}px) scale(${1-motion*.09})`:driftPx?`translateY(${driftPx}px)`:undefined}}>
     {cue.words.map((w,i)=>{
       const p=interpolate(offset-i*effect.stagger,[0,effect.entry],[0,1],{extrapolateLeft:'clamp',extrapolateRight:'clamp'});
       const easing=aurora?smooth(p):p;
@@ -65,7 +66,7 @@ export function Scene({project,audioSrc,videoSrc}:SceneProps) {
     const target=project.cues[index];
     const style=target.effect ?? project.effect ?? PRESETS.classic;
     const settings=resolveMotion(project.effect,target.motion);
-    const shared=settings.enter||settings.wipe||settings.ink
+    const shared=settings.enter||settings.wipe||settings.ink||settings.drift
       ? composeWebText(target,style,time,project.cues[index+1]?.start ?? duration,settings):undefined;
     return style.preset==='whisper'
       ? <WhisperLine key={target.start} cue={target} effect={style} time={time} scale={scale} hasVideo={hasVideo} past={exit!==undefined} shared={shared}/>
