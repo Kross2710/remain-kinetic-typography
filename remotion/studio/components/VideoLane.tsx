@@ -19,7 +19,7 @@ export type VideoEdits={
 
 type Span=ReturnType<typeof clipSpans>[number];
 type Mode='move'|'in'|'out';
-type Drag={pointerId:number;startX:number;pxPerSec:number;spans:Span[];index:number;mode:Mode;moved:boolean};
+type Drag={pointerId:number;startX:number;pxPerSec:number;spans:Span[];index:number;mode:Mode;moved:boolean;startY:number};
 
 const SPEED_PRESETS=[0.5,1,1.5,2,3,4];
 const VIDEO_EFFECTS:[keyof VideoClipEffects,string,number,number,number,number][]=[
@@ -52,8 +52,8 @@ function trimAt(clip:VideoClip,edge:'in'|'out',deltaFrames:number) {
     : {...clip,outFrame:Math.min(clip.sourceFrames,Math.max(clip.inFrame+1,clip.outFrame+offset))};
 }
 
-export function VideoLane({edits,view,spans,selected,onSelect}:{
-  edits:VideoEdits;view:View;spans:Span[];selected:string|undefined;onSelect:(id:string)=>void;
+export function VideoLane({edits,view,spans,selected,onSelect,onSeekAt}:{
+  edits:VideoEdits;view:View;spans:Span[];selected:string|undefined;onSelect:(id:string)=>void;onSeekAt:(clientX:number)=>void;
 }) {
   const lane=useRef<HTMLDivElement>(null);
   const drag=useRef<Drag|null>(null);
@@ -64,9 +64,10 @@ export function VideoLane({edits,view,spans,selected,onSelect}:{
     if (!el || !e.isPrimary || e.button!==0 || drag.current) return;
     // The lane stays mounted and stationary even when clip nodes move during the preview.
     el.setPointerCapture(e.pointerId);
+    e.currentTarget.focus({preventScroll:true});
     onSelect(spans[index].id);
     drag.current={pointerId:e.pointerId,startX:e.clientX-el.getBoundingClientRect().left,pxPerSec:view.pxPerSec,
-      spans,index,mode,moved:false};
+      spans,index,mode,moved:false,startY:e.clientY};
   };
   const delta=(active:Drag,e:PointerEvent<HTMLDivElement>)=>e.clientX-e.currentTarget.getBoundingClientRect().left-active.startX;
   const move=(e:PointerEvent<HTMLDivElement>)=>{
@@ -91,7 +92,11 @@ export function VideoLane({edits,view,spans,selected,onSelect}:{
     drag.current=null;
     suppressClick.current=true;
     setPreview(null);
-    if (!commit || !active.moved || active.pxPerSec!==view.pxPerSec) return;
+    if (!commit || active.pxPerSec!==view.pxPerSec) return;
+    if (!active.moved) {
+      if (active.mode==='move' && Math.hypot(delta(active,e),e.clientY-active.startY)<4) onSeekAt(e.clientX);
+      return;
+    }
     if (edits.clips.length!==active.spans.length || edits.clips.some((clip,i)=>
       clip.id!==active.spans[i].id || clip.inFrame!==active.spans[i].inFrame || clip.outFrame!==active.spans[i].outFrame || clip.sourceFrames!==active.spans[i].sourceFrames)) return;
     const clip=active.spans[active.index];
@@ -159,12 +164,11 @@ function PreciseTrim({clip,onTrim}:{clip:VideoClip;onTrim:VideoEdits['onTrim']})
   </form>;
 }
 
-export function VideoClipControls({edits,clip,frame,onSelect}:{
-  edits:VideoEdits;clip:Span;frame:number;onSelect:(id:string)=>void;
+export function VideoClipControls({edits,clip,onSelect}:{
+  edits:VideoEdits;clip:Span;onSelect:(id:string)=>void;
 }) {
   const sourceFile=useRef<HTMLInputElement>(null);
   const index=edits.clips.findIndex(c=>c.id===clip.id);
-  const canSplit=Number.isSafeInteger(frame) && clip.startFrame<frame && frame<clip.endFrame;
   const missing=edits.missing.has(clip.mediaId);
   const rate=clip.playbackRate ?? 1;
   const effects=clip.effects ?? {};
@@ -177,8 +181,6 @@ export function VideoClipControls({edits,clip,frame,onSelect}:{
         onClick={()=>edits.onMove(clip.id,index-1)}>←</button>
       <button type="button" disabled={index>=edits.clips.length-1} title="Dời clip sang phải" aria-label="Dời clip sang phải"
         onClick={()=>edits.onMove(clip.id,index+1)}>→</button>
-      <button type="button" disabled={!canSplit} title={!canSplit?'Đặt đầu phát bên trong clip để tách':undefined}
-        onClick={()=>edits.onSplit(clip.id,frame)}>Tách tại đầu phát</button>
       <button type="button" onClick={()=>edits.onMute(clip.id,!clip.muted)}>{clip.muted?'Bật tiếng clip':'Tắt tiếng clip'}</button>
       <button type="button" onClick={()=>edits.onDelete(clip.id)}>Xóa clip</button>
       {missing && <>
