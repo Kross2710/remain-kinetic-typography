@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PRESETS, validateEffect, validateMotion, resolveMotion} from '../effects.mjs';
-import {karaokeFill,holdDrift,webEntry,wordRise,inkFrame,webFlowOffset,webFlowPast} from '../shared-motion.mjs';
+import {karaokeFill,holdDrift,lineDrift,webEntry,wordRise,inkFrame,webFlowOffset,webFlowPast} from '../shared-motion.mjs';
 import {parseProjectFile,serializeProject} from '../editor.mjs';
 
 const make=(preset,motion)=>({...PRESETS[preset],motion});
@@ -80,6 +80,16 @@ test('hold drift is zero during entry and eases into a bounded upward float',()=
   assert.ok(saturated<0 && saturated>-.2,'Saturates below the -0.2 em cap');
   const mid=holdDrift(4.2,1.2); // 3s past entry
   assert.ok(mid>saturated && mid<0,'Eases in without overshooting');
+});
+
+test('drift-only: hold drift is anchored to the base preset default entry',()=>{
+  const effect=PRESETS.aurora; // entry .65s, stagger .045s
+  const wordCount=10;
+  const entryEnd=effect.entry+(wordCount-1)*effect.stagger;
+  assert.equal(lineDrift(0,undefined,effect,wordCount),0,'zero while the first words are still entering');
+  assert.equal(lineDrift(entryEnd,undefined,effect,wordCount),0,'zero while the last word is still entering');
+  assert.ok(lineDrift(entryEnd+1,undefined,effect,wordCount)<0,'eases in only after the entry settles');
+  assert.equal(lineDrift(0,1.25,effect,wordCount),0,'a shared entry end takes precedence over the default entry');
 });
 
 test('drift is a recognised text motion that round-trips through the project file',()=>{

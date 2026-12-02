@@ -1,7 +1,7 @@
 import {interpolateColors} from 'remotion';
 import type {MotionId,Effect} from '../effects.mjs';
 import type {Cue} from '../project.mjs';
-import {inkFrame,karaokeFill,holdDrift,webEntry,wordRise} from '../shared-motion.mjs';
+import {inkFrame,karaokeFill,lineDrift,webEntry,wordRise} from '../shared-motion.mjs';
 import {whisperGraphemes} from '../whisper.mjs';
 
 // Native Remotion adapters: take the base preset's palette, but not its
@@ -19,7 +19,7 @@ export function composeWebText(cue:Cue,effect:Effect,time:number,end:number,sett
   const entryEnd=ink ? .95+Math.max(0,count-1)*.05:entry?Math.max(1.25,1.1+(cue.words.length-1)*.05):undefined;
   // Hold drift is a whole-line float: a number when the motion is on (0 during
   // entry) and null when off, so callers can tell "on" from "off".
-  const drift=settings.drift?holdDrift(elapsed,entryEnd??0):null;
+  const drift=settings.drift?lineDrift(elapsed,entryEnd,effect,cue.words.length):null;
   return {
     entry, ink, wipe:settings.wipe, drift, entryEnd,
     rise:(i:number)=>entry?wordRise(elapsed,i):0,
