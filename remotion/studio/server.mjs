@@ -37,6 +37,10 @@ const jobOutputTtlMs = 30 * 60_000;
 // A finished, failed or cancelled job stays readable for a short while, because
 // a client that was reloading needs to learn how its render ended.
 const jobRecordGraceMs = 60_000;
+// A download that is open but makes no progress for this long is treated as
+// stalled and the MP4 is released, instead of waiting for the full TTL. A slow
+// but progressing client keeps resetting the timer while reading.
+const downloadInactivityTimeoutMs = 10 * 1000;
 // A POST holds the single render slot from the moment it arrives, while it is
 // still reading the body. This placeholder is what a second tab sees.
 const acceptingUpload = 'accepting-upload';
@@ -380,11 +384,33 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     // Pause the TTL while streaming so a slow download can't be truncated by
     // expiry mid-stream: disposeJob removes the file the response is sending.
     if (job.timer) { clearTimeout(job.timer); job.timer = null; }
+    let inactivityTimer;
     try {
       res.type('mp4').attachment('remain-studio.mp4');
+      // A stalled connection (open but not consuming) would otherwise keep the
+      // MP4 until the TTL: the file stream pauses on backpressure, so the
+      // inactivity timer is the only thing that releases it. Reset the timer on
+      // every chunk flushed to the client; a slow but progressing client keeps
+      // it alive, while a stalled one lets it fire and tear the connection down.
+      let lastActivity = Date.now();
+      inactivityTimer = setInterval(() => {
+        if (Date.now() - lastActivity > downloadInactivityTimeoutMs) {
+          console.error('Studio video download stalled; releasing the file.');
+          clearInterval(inactivityTimer);
+          if (!res.destroyed) res.destroy();
+        }
+      }, 1_000);
+      inactivityTimer.unref?.();
+      const write = res.write.bind(res);
+      const end = res.end.bind(res);
+      res.write = (...args) => { lastActivity = Date.now(); return write(...args); };
+      res.end = (...args) => { lastActivity = Date.now(); return end(...args); };
+      res.on('drain', () => { lastActivity = Date.now(); });
       await sendFile(res, job.outputLocation);
+      clearInterval(inactivityTimer);
       await disposeJob(job);
     } catch (error) {
+      clearInterval(inactivityTimer);
       console.error('Studio video download failed:', error);
       // The MP4 is still on disk, so keep the job alive on the TTL and let the
       // client retry; only a partial send needs to tear the connection down.
