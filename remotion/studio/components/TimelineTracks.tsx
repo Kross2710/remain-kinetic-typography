@@ -4,6 +4,7 @@ import {FPS,type Cue} from '../project.mjs';
 import {moveCue,snapTime,trimCue,rulerTicks,visibleCues} from '../timeline.mjs';
 import {useWaveform} from './useWaveform';
 import {VideoClipControls,VideoLane,type VideoEdits} from './VideoLane';
+import {Button} from './ui/button';
 import {clipSpans} from '../video-track.mjs';
 
 type MediaClip={name:string;seconds:number;src?:string};
@@ -12,16 +13,21 @@ type Props={
   viewport:RefObject<HTMLDivElement|null>; viewportWidth:number; view:View;
   length:number; frame:number; cues:Cue[]; allCues:Cue[]; liveLine:number; selectedLine:number|null; snapEnabled:boolean;
   video:MediaClip|null; audio:MediaClip|null; videoEdits?:VideoEdits;
-  onScroll:(x:number)=>void; onSeek:(frame:number)=>void; onPickCue:(index:number)=>void; onCommit:(cues:Cue[])=>void;
+  onScroll:(x:number)=>void; onSeek:(frame:number)=>void; onTogglePlayback:()=>void; onPickCue:(index:number)=>void; onCommit:(cues:Cue[])=>void;
 };
 
-export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,allCues,liveLine,selectedLine,snapEnabled,video,audio,videoEdits,onScroll,onSeek,onPickCue,onCommit}:Props) {
+export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,allCues,liveLine,selectedLine,snapEnabled,video,audio,videoEdits,onScroll,onSeek,onTogglePlayback,onPickCue,onCommit}:Props) {
   const duration=length/FPS;
   const [preview,setPreview]=useState<Cue[]|null>(null);
   const [videoSelection,setVideoSelection]=useState<string>();
   const videoClips=videoEdits?.clips;
   const videoSpans=useMemo(()=>clipSpans(videoClips ?? []),[videoClips]);
-  const selectedVideo=videoSpans.find(c=>c.id===videoSelection) ?? videoSpans.find(c=>c.startFrame<=frame && frame<c.endFrame) ?? videoSpans[0];
+  const explicitVideo=videoSpans.find(c=>c.id===videoSelection);
+  const selectedVideo=explicitVideo ?? videoSpans.find(c=>c.startFrame<=frame && frame<c.endFrame) ?? videoSpans[0];
+  const canSplit=selectedVideo && selectedVideo.startFrame<frame && frame<selectedVideo.endFrame;
+  const splitAtPlayhead=()=>{
+    if (canSplit) videoEdits?.onSplit(selectedVideo.id,frame);
+  };
   const displayed=preview?.filter(c=>c.start<duration) ?? cues;
   const cueGesture=useRef<{index:number;x:number;original:Cue[];latest:Cue[];moved:boolean;trim:boolean}|null>(null);
   const suppressClick=useRef(false);
@@ -73,6 +79,34 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
     e.preventDefault();
     if (target!==index) focusCue(target);
   };
+  const timelineKey=(e:KeyboardEvent<HTMLDivElement>)=>{
+    if (e.defaultPrevented || e.nativeEvent.isComposing) return;
+    const target=e.target as HTMLElement;
+    const onViewport=target===e.currentTarget;
+    if (onViewport) moveCueFocus(e);
+    if (!videoEdits || e.defaultPrevented || (!onViewport && !target.closest('.video-edit-clip-select'))) return;
+    if (e.altKey || e.shiftKey) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='b') {
+      e.preventDefault();
+      if (!e.repeat && explicitVideo) splitAtPlayhead();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) return;
+    if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
+      e.preventDefault();
+      onSeek(frame+(e.key==='ArrowLeft'?-1:1));
+    } else if (e.code==='Space') {
+      e.preventDefault();
+      if (!e.repeat) onTogglePlayback();
+    } else if (e.key==='Delete') {
+      e.preventDefault();
+      if (!e.repeat && explicitVideo) {
+        e.currentTarget.focus({preventScroll:true});
+        setVideoSelection(undefined);
+        videoEdits.onDelete(explicitVideo.id);
+      }
+    }
+  };
   const editCueKey=(e:KeyboardEvent<HTMLButtonElement>,index:number)=>{
     if (e.shiftKey && !e.ctrlKey && !e.metaKey && (e.key==='ArrowLeft' || e.key==='ArrowRight')) {
       e.preventDefault();
@@ -98,6 +132,7 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
   };
   const startScrub=(e:PointerEvent<HTMLDivElement>)=>{
     if (!e.isPrimary || e.button!==0) return;
+    viewport.current?.focus({preventScroll:true});
     e.currentTarget.setPointerCapture(e.pointerId);
     gesture.current={x:e.clientX,y:e.clientY,scrubbing:e.pointerType==='mouse'};
     if (gesture.current.scrubbing) seekAt(e.clientX);
@@ -121,12 +156,16 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
     {kind==='audio' && waveform.map(({x,amplitude},index)=><span key={index} className="waveform-bar" aria-hidden="true" style={{left:x,height:`${Math.max(2,amplitude*32)}px`}}/>)}
   </div>;
 
-  return <><div className="timeline-grid">
+  return <>
+    {videoEdits && <Button type="button" variant="outline" size="sm" disabled={!canSplit}
+      onClick={splitAtPlayhead} title="Chọn clip và đặt đầu phát bên trong clip · Ctrl+B / ⌘B"
+      aria-keyshortcuts="Control+B Meta+B">Tách tại đầu phát</Button>}
+    <div className="timeline-grid">
     <div className="timeline-labels" aria-hidden="true"><span>Thời gian</span><span>Video</span><span>Nhạc</span><span>Lời</span></div>
     <input id="timeline" aria-label="Vị trí timeline" aria-valuetext={`${(frame/FPS).toFixed(2)} giây`} type="range" min={0} max={length-1} step={1} value={frame} onChange={e=>onSeek(Number(e.target.value))}/>
     <div className="timeline-viewport" ref={viewport} role="region" aria-label="Thước thời gian và các làn"
-      aria-description="Dùng Home hoặc End để tới đoạn lời đầu hoặc cuối. Trên dòng lời, trái/phải chuyển dòng, Enter tua, Shift+trái/phải dời dòng một khung, Alt+Shift+trái/phải sửa ranh giới phải." tabIndex={0}
-      onKeyDown={e=>{if (e.target===e.currentTarget) moveCueFocus(e);}}
+      aria-description={`${videoEdits?'Video: Space phát hoặc tạm dừng, trái/phải tua từng khung, Ctrl+B hoặc Command+B tách clip, Delete xóa clip đang chọn. ':''}Dùng Home hoặc End để tới đoạn lời đầu hoặc cuối. Trên dòng lời, trái/phải chuyển dòng, Enter tua, Shift+trái/phải dời dòng một khung, Alt+Shift+trái/phải sửa ranh giới phải.`} tabIndex={0}
+      onKeyDown={timelineKey}
       onScroll={e=>{if (e.target===e.currentTarget) onScroll(e.currentTarget.scrollLeft);}}>
       <div className="track-strip" style={{width:contentWidth(duration,view)}}>
         <div className="timeline-ruler" aria-hidden="true" onPointerDown={startScrub}
@@ -134,7 +173,7 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
           {ticks.map(({x,label})=><span key={x} className={`timeline-tick${label?' major':''}`} style={{left:x}}>{label}</span>)}
         </div>
         <div className="timeline-lanes" onClick={e=>{if (!(e.target as Element).closest('button')) seekAt(e.clientX);}}>
-          {videoEdits?<VideoLane edits={videoEdits} view={view} spans={videoSpans} selected={selectedVideo?.id} onSelect={setVideoSelection}/>:mediaTrack(video,'Chưa có video','video')}
+          {videoEdits?<VideoLane edits={videoEdits} view={view} spans={videoSpans} selected={selectedVideo?.id} onSelect={setVideoSelection} onSeekAt={seekAt}/>:mediaTrack(video,'Chưa có video','video')}
           {mediaTrack(audio,'Chưa có nhạc','audio')}
           <div className="track lyric-track">
             {blocks.map(({index:i,x,width})=>{
@@ -164,6 +203,6 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
       </div>
     </div>
   </div>
-    {videoEdits && selectedVideo && <VideoClipControls edits={videoEdits} clip={selectedVideo} frame={frame} onSelect={setVideoSelection}/>}
+    {videoEdits && selectedVideo && <VideoClipControls edits={videoEdits} clip={selectedVideo} onSelect={setVideoSelection}/>}
   </>;
 }

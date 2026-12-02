@@ -19,7 +19,7 @@ function Fixture(){
     <TimelineTracks viewport={viewport} viewportWidth={332} view={{pxPerSec:120,scrollX}}
       length={300} frame={frame} cues={[]} allCues={[]} liveLine={-1} selectedLine={null} snapEnabled={false}
       video={{name:'Legacy.mp4',seconds:3}} audio={null} onScroll={setScrollX} onSeek={f=>setFrame(Math.round(f))}
-      onPickCue={()=>{}} onCommit={()=>{}}
+      onTogglePlayback={()=>window.calls.push(['playback'])} onPickCue={()=>{}} onCommit={()=>{}}
       videoEdits={location.search.includes('legacy')?undefined:{clips,missing,
         onMove:commit('move',moveClip),onTrim:commit('trim',trimClip),
         onSplit:commit('split',(track,id,f)=>splitClip(track,id,f,`${id}-split`)),onDelete:commit('delete',removeClip),
