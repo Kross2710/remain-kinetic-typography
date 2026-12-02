@@ -23,6 +23,10 @@ const clipBytes = execFileSync('ffmpeg', [
   '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '3',
   '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', '-f', 'matroska', 'pipe:1',
 ], {encoding: 'buffer'});
+const audioBytes = execFileSync('ffmpeg', [
+  '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=880', '-t', '3',
+  '-c:a', 'flac', '-f', 'flac', 'pipe:1',
+], {encoding: 'buffer'});
 
 const server = await startStudioServer({port: 0});
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -31,6 +35,7 @@ let samples = [];
 try {
   const data = new FormData();
   data.set('project', JSON.stringify(project));
+  data.set('audio', new Blob([audioBytes], {type: 'audio/flac'}), 'sample.flac');
   data.set('video', new Blob([clipBytes], {type: 'video/matroska'}), 'sample.mkv');
   const startedUpload = await fetch(`${base}/api/render`, {method: 'POST', body: data});
   if (startedUpload.status !== 202) throw Error(`Render start failed: ${await startedUpload.text()}`);

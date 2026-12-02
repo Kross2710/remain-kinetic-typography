@@ -122,13 +122,30 @@ function sendFile(res, filename) {
   });
 }
 
+function mediaProgress(seconds, onProgress) {
+  let lastPercent = -1;
+  return (line) => {
+    line = line.trimEnd();
+    // FFmpeg emits both out_time fields in microseconds, including out_time_ms.
+    const clock = /^out_time_(?:us|ms)=(\d+)$/.exec(line);
+    const timestamp = /^timestamp=(\d+(?:\.\d+)?)$/.exec(line);
+    const elapsed = clock ? Number(clock[1]) / 1e6 : Number(timestamp?.[1]);
+    if (!Number.isFinite(elapsed)) return;
+    const ratio = seconds > 0 ? Math.min(1, elapsed / seconds) : 0;
+    const percent = Math.round(ratio * 100);
+    if (percent > lastPercent) {
+      lastPercent = percent;
+      onProgress(ratio);
+    }
+  };
+}
+
 async function normalizeAudio(audio, project, workspace, signal, onProgress) {
   if (audio.size === 0) throw new RequestError(422, 'The audio file is empty.');
   const source = join(workspace, 'audio-upload');
   const target = join(workspace, 'audio.wav');
   const seconds = mediaEndSeconds(project);
   await pipeline(audio.stream(), createWriteStream(source), {signal});
-  let lastPercent = -1;
   try {
     // Ignore uploaded filenames and MIME types. Only decode local media formats,
     // then serve a known WAV instead of giving Chromium the uploaded bytes.
@@ -142,19 +159,7 @@ async function normalizeAudio(audio, project, workspace, signal, onProgress) {
       '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
       '-progress', 'pipe:1', target,
     ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds),
-      onStdoutLine: (line) => {
-        // ffmpeg's -progress reports the output clock as out_time_us (µs),
-        // out_time_ms (ms) or the legacy timestamp= (s). Map the output clock
-        // onto the prepare slice so the bar advances while media re-encodes.
-        const us = /^out_time_us=(\d+)/.exec(line);
-        const ms = /^out_time_ms=(\d+)/.exec(line);
-        const ts = /^timestamp=(\d+(?:\.\d+)?)/.exec(line);
-        const secs = us ? Number(us[1]) / 1e6 : ms ? Number(ms[1]) / 1e3 : ts ? Number(ts[1]) : NaN;
-        if (!isFinite(secs)) return;
-        const ratio = seconds > 0 ? Math.min(1, secs / seconds) : 0;
-        const percent = Math.round(ratio * 100);
-        if (percent > lastPercent) { lastPercent = percent; onProgress?.(ratio); }
-      }});
+      onStdoutLine: mediaProgress(seconds, onProgress)});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Audio preparation timed out.');
@@ -176,7 +181,6 @@ async function normalizeVideo(video, project, workspace, signal, onProgress) {
   const target = join(workspace, 'video.mp4');
   const seconds = mediaEndSeconds(project);
   await pipeline(video.stream(), createWriteStream(source), {signal});
-  let lastPercent = -1;
   try {
     // ffmpeg's -progress writes the output clock to stdout; map it onto the
     // prepare slice so the bar advances while the video is being re-encoded.
@@ -191,19 +195,7 @@ async function normalizeVideo(video, project, workspace, signal, onProgress) {
       '-maxrate', '4M', '-bufsize', '8M', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
       '-movflags', '+faststart', '-progress', 'pipe:1', target,
     ], {workspace, signal, timeoutMs: Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds),
-      onStdoutLine: (line) => {
-        // ffmpeg's -progress reports the output clock as out_time_us (µs),
-        // out_time_ms (ms) or the legacy timestamp= (s). Map the output clock
-        // onto the prepare slice so the bar advances while media re-encodes.
-        const us = /^out_time_us=(\d+)/.exec(line);
-        const ms = /^out_time_ms=(\d+)/.exec(line);
-        const ts = /^timestamp=(\d+(?:\.\d+)?)/.exec(line);
-        const secs = us ? Number(us[1]) / 1e6 : ms ? Number(ms[1]) / 1e3 : ts ? Number(ts[1]) : NaN;
-        if (!isFinite(secs)) return;
-        const ratio = seconds > 0 ? Math.min(1, secs / seconds) : 0;
-        const percent = Math.round(ratio * 100);
-        if (percent > lastPercent) { lastPercent = percent; onProgress?.(ratio); }
-      }});
+      onStdoutLine: mediaProgress(seconds, onProgress)});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video preparation timed out.');
@@ -303,16 +295,21 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       });
     };
     try {
-      const prepare = async (kind, file, normalize, onProgress) => {
+      const mediaCount = Number(Boolean(audio)) + Number(Boolean(video));
+      let preparedCount = 0;
+      const prepare = async (kind, file, normalize) => {
         if (!file) return null;
-        const path = await normalize(file, project, job.dir, job.controller.signal, onProgress);
+        const reportMedia = (ratio) => report({phase: 'prepare', progress: (preparedCount + ratio) / mediaCount});
+        const path = await normalize(file, project, job.dir, job.controller.signal, reportMedia);
+        reportMedia(1);
+        preparedCount++;
         const id = randomUUID();
         assets[kind] = {id, path};
         return `http://${host}:${localPort}/api/internal/${kind}/${id}`;
       };
-      if (audio || video) report({phase: 'prepare'});
-      const audioSrc = await prepare('audio', audio, normalizeAudio, (ratio) => report({phase: 'prepare', progress: ratio}));
-      const videoSrc = await prepare('video', video, normalizeVideo, (ratio) => report({phase: 'prepare', progress: ratio}));
+      if (mediaCount) report({phase: 'prepare', progress: 0});
+      const audioSrc = await prepare('audio', audio, normalizeAudio);
+      const videoSrc = await prepare('video', video, normalizeVideo);
       const range = project.renderRange;
       await render({inputProps: {project, audioSrc, videoSrc}, gpu,
         ...(range ? {frameRange: [range.startFrame, range.endFrame - 1]} : {}),
