@@ -14,6 +14,7 @@ export const SECTION_LABELS:Readonly<Record<SectionKind,string>>;
 export const MAX_SECTIONS:number;
 export const MOTION_LIBRARY:Readonly<Record<MotionId,Readonly<{label:string;scope:'text'|'project'}>>>;
 export function validateMotion(value:unknown,scope?:'project'|'line'):MotionSettings;
-export function resolveMotion(project?:Effect,local?:LineMotionSettings):Record<MotionId,boolean>;
+export function opacityOnlyPreset(preset:string|undefined):boolean;
+export function resolveMotion(project?:Effect,local?:LineMotionSettings,rendered?:Effect):Record<MotionId,boolean>;
 export function validateEffect(value:unknown):Effect;
 export function validateSections(value:unknown,maxSeconds:number):SongSection[];

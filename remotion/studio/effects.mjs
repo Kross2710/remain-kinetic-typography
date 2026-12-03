@@ -29,8 +29,15 @@ export function validateMotion(motion,scope='project') {
   return Object.fromEntries(entries);
 }
 
-export function resolveMotion(project,local) {
-  if(project?.preset==='web-match')return {enter:false,wipe:false,ink:false,drift:false,flow:false};
+export function opacityOnlyPreset(preset) {
+  return preset==='indie-rnb' || preset==='hk97';
+}
+
+// Saved motion is never deleted here. Cinematic lines ignore it while they are
+// on screen, and a later legacy preset reads the same object again.
+export function resolveMotion(project,local,rendered) {
+  const preset=rendered?.preset ?? project?.preset;
+  if(project?.preset==='web-match' || opacityOnlyPreset(preset))return {enter:false,wipe:false,ink:false,drift:false,flow:false};
   const base=project?.motion;
   return {enter:local?.enter ?? base?.enter ?? false,wipe:local?.wipe ?? base?.wipe ?? false,ink:local?.ink ?? base?.ink ?? false,drift:local?.drift ?? base?.drift ?? false,flow:base?.flow ?? false};
 }

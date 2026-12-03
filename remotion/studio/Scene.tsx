@@ -1,7 +1,7 @@
 import {useLayoutEffect,useMemo,useState} from 'react';
 import {AbsoluteFill,Html5Audio,OffthreadVideo,Sequence,interpolate,interpolateColors,useCurrentFrame,useDelayRender,useRemotionEnvironment,useVideoConfig} from 'remotion';
 import {activeAt,type Cue,type Project} from './project.mjs';
-import {FONT_STACKS,PRESETS,resolveMotion} from './effects.mjs';
+import {FONT_STACKS,PRESETS,opacityOnlyPreset,resolveMotion} from './effects.mjs';
 import {SongChrome} from './components/SongChrome';
 import {WhisperAtmosphere,WhisperLine,WhisperPast} from './components/Whisper';
 import {WebMatch} from './components/WebMatch';
@@ -50,6 +50,8 @@ export function defaultLyricCorners():PerspectiveCorners {
 
 function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared,height,cueDuration,fadeStart}:{cue:Cue;project:Project;time:number;sizeBase:number;hasVideo:boolean;exit?:number;shared?:ReturnType<typeof composeWebText>;height:number;cueDuration:number;fadeStart:number}) {
   const effect=cue.effect ?? project.effect ?? PRESETS.classic;
+  // Cinematic lyrics stay opacity-only even if a caller still passes shared motion.
+  const painted=opacityOnlyPreset(effect.preset)?undefined:shared;
   const aurora=effect.preset==='aurora';
   const fade=effect.fade===true;
   const offset=time-cue.start;
@@ -58,11 +60,11 @@ function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared,height,cueDur
   const fadeOpacity=fade?cueFade(time-fadeStart,cueDuration,effect.entry,effect.exit ?? .4).opacity:1;
   const word=activeAt([cue],time)[1];
   const motion=exit ?? 0;
-  const driftPx=shared?.drift!=null?shared.drift*size:0;
-  const entry=shared?.entry;
-  const replacesEntry=Boolean(entry || shared?.ink);
+  const driftPx=painted?.drift!=null?painted.drift*size:0;
+  const entry=painted?.entry;
+  const replacesEntry=Boolean(entry || painted?.ink);
   const blur=(entry?.blur ?? 0)+(fade?0:motion*4);
-  return <div data-motion-drift={shared?.drift!=null?true:undefined} data-shared-entry={entry?true:undefined} data-lyric-preset={exit===undefined?effect.preset:undefined} data-outgoing-lyric={exit!==undefined?true:undefined} aria-label={exit===undefined?cue.text:undefined} aria-hidden={exit!==undefined?true:undefined}
+  return <div data-motion-drift={painted?.drift!=null?true:undefined} data-shared-entry={entry?true:undefined} data-lyric-preset={exit===undefined?effect.preset:undefined} data-outgoing-lyric={exit!==undefined?true:undefined} aria-label={exit===undefined?cue.text:undefined} aria-hidden={exit!==undefined?true:undefined}
     style={{gridArea:'1 / 1',position:'relative',zIndex:exit!==undefined?0:1,width:fade?'85%':'88%',textAlign:'center',fontSize:size,fontFamily:FONT_STACKS[effect.font],fontStyle:effect.font==='cormorant'||effect.font==='times'?'italic':undefined,lineHeight:1.12,letterSpacing:effect.letterSpacing!==undefined?`${effect.letterSpacing}px`:'-.045em',overflowWrap:'anywhere',alignSelf:fade&&effect.position==='bottom'?'end':undefined,marginBottom:fade&&effect.position==='bottom'?Math.round(height*.08):undefined,textShadow:hasVideo?'0 2px 10px #000b':undefined,opacity:(1-motion)*(entry?.opacity ?? 1)*fadeOpacity,filter:blur?`blur(${blur}px)`:undefined,transform:replacesEntry?`translateY(${(entry?.lift ?? 0)-motion*.9*size+driftPx}px) scale(${(entry?.zoom ?? 1)*(1-motion*.09)})`:fade?undefined:aurora||motion?`translateY(${((1-incoming)*.14-motion*.9)*size+driftPx}px) scale(${1-motion*.09})`:driftPx?`translateY(${driftPx}px)`:undefined}}>
     {cue.words.map((w,i)=>{
       const p=interpolate(offset-i*effect.stagger,[0,effect.entry],[0,1],{extrapolateLeft:'clamp',extrapolateRight:'clamp'});
@@ -76,9 +78,9 @@ function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared,height,cueDur
         const release=next && time>=next.start && !emphasized ? 1-smooth((time-next.start)/.16) : 1;
         light=attack*release;
       }
-      return <span key={i} style={{display:'inline-block',overflow:shared?.ink?'visible':'hidden',verticalAlign:'bottom',maxWidth:'100%',padding:'0 .115em'}}>
+      return <span key={i} style={{display:'inline-block',overflow:painted?.ink?'visible':'hidden',verticalAlign:'bottom',maxWidth:'100%',padding:'0 .115em'}}>
         <span data-word-active={exit===undefined && i===word} data-word-emphasis={emphasized || undefined}
-          style={{display:'inline-block',transform:replacesEntry?(shared?.entry?`translateY(${shared.rise(i)}%)`:undefined):(fade?undefined:`translateY(${(1-easing)*(aurora?56:76.5)}%)`),opacity:(shared?.wipe?1:(fade?1:(.56+.44*light)))*(aurora&&!replacesEntry?easing:1),filter:aurora && easing<1&&!replacesEntry?`blur(${(1-easing)*4}px)`:undefined,color:aurora?interpolateColors(light,[0,1],[effect.color,effect.accent]):fade?effect.color:highlighted?effect.accent:effect.color,fontWeight:emphasized && (aurora || (!fade && highlighted))?700:undefined}}>{shared?.glyphs(i) ?? w.text}</span>
+          style={{display:'inline-block',transform:replacesEntry?(painted?.entry?`translateY(${painted.rise(i)}%)`:undefined):(fade?undefined:`translateY(${(1-easing)*(aurora?56:76.5)}%)`),opacity:(painted?.wipe?1:(fade?1:(.56+.44*light)))*(aurora&&!replacesEntry?easing:1),filter:aurora && easing<1&&!replacesEntry?`blur(${(1-easing)*4}px)`:undefined,color:aurora?interpolateColors(light,[0,1],[effect.color,effect.accent]):fade?effect.color:highlighted?effect.accent:effect.color,fontWeight:emphasized && (aurora || (!fade && highlighted))?700:undefined}}>{painted?.glyphs(i) ?? w.text}</span>
       </span>;
     })}
   </div>;
@@ -141,7 +143,7 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   const trackVisible=entries.some(({startFrame,endFrame})=>frame>=startFrame && frame<endFrame);
   const songCues=useMemo(()=>project.cues.some(cue=>cue.attachment) ? project.cues.filter(cue=>!cue.attachment) : project.cues,[project.cues]);
   const explicitSongTiming=useMemo(()=>songCues.some(cue=>cue.timing),[songCues]);
-  const flow=project.effect?.preset!=='web-match' && project.effect?.motion?.flow===true;
+  const flow=resolveMotion(project.effect).flow;
   const timedFlow=useMemo(():TimedFlowRow[] | undefined=>explicitSongTiming && flow
     ? lyricBlocks(songCues,undefined,project.durationInFrames).map(({index,startFrame,endFrame})=>
       ({index,startFrame,endFrame,offsetFrames:songCues[index].timing?.offsetFrames ?? 0}))
@@ -176,7 +178,7 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   }
   function drawCue(target:Cue,time:number,end:number,exit?:number,originalIndex?:number){
     const style=target.effect ?? project.effect ?? PRESETS.classic;
-    const settings=resolveMotion(project.effect,target.motion);
+    const settings=resolveMotion(project.effect,target.motion,style);
     // Independent block trims affect the fade window, not karaoke timestamps.
     const fadeStart=target.timing?(target.timing.startFrame-target.timing.offsetFrames)/fps:target.start;
     const cueDuration=Math.max(end-fadeStart,1/fps);
