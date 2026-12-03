@@ -615,9 +615,15 @@ export default function Studio() {
       for(const kind of ['audio','video'] as const) {
         ++uploadSeq.current[kind];
         const media=mediaState.current[kind];
-        if(media&&media.file.name!==loaded.media[kind])setLocalMedia(kind,null);
+        const expected=loaded.media[kind];
+        // Legacy projects omit the media field entirely: keep the already-attached
+        // source rather than clearing it.
+        if(expected===undefined) continue;
+        if(!media) continue;
+        // Explicit null (intentional removal) or a different file name (relink).
+        if(expected===null || media.file.name!==expected) setLocalMedia(kind,null);
       }
-      setExpectedMedia(loaded.media);
+      setExpectedMedia({audio:loaded.media.audio ?? null, video:loaded.media.video ?? null});
       setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
       edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack,backgroundEffects:loaded.backgroundEffects});
       setDraft(cuesToLrc(loaded.cues));
@@ -727,7 +733,7 @@ export default function Studio() {
 
   const applySession=useEffectEvent((snapshot:SessionSnapshot)=>{
     const loaded=parseProjectFile(snapshot.record.json);
-    setExpectedMedia(loaded.media);
+    setExpectedMedia({audio:loaded.media.audio ?? null, video:loaded.media.video ?? null});
     setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
     const sources=Object.fromEntries(Object.entries(snapshot.clips).map(([id,entry])=>[id,restoreMedia(entry)]));
     edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack,backgroundEffects:loaded.backgroundEffects,sources});

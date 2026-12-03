@@ -6,7 +6,7 @@ type EditorSnapshot = {cues:Cue[]; videoTrack?:VideoClip[]; backgroundEffects?:B
 export type EditorState = EditorSnapshot & {past:EditorSnapshot[]; future:EditorSnapshot[]};
 export type EditorAction = ({type:'commit'} & EditorSnapshot) | {type:'undo'} | {type:'redo'} | ({type:'reset'} & EditorSnapshot);
 export type View = {pxPerSec:number; scrollX:number};
-export type LoadedProject = Project & {media:{audio:string|null; video:string|null}};
+export type LoadedProject = Project & {media:{audio:string|null|undefined; video:string|null|undefined}};
 
 export const HISTORY_LIMIT:number;
 export const MIN_PX_PER_SEC:number;

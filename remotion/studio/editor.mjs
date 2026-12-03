@@ -139,6 +139,13 @@ export function serializeProject({project, renderRange, media}) {
   return JSON.stringify(file, null, 2);
 }
 
+// Preserve omission (legacy attachment), null (intentional removal), and an
+// exact file name (relink). Invalid metadata must never become a removal.
+function parseMediaField(value) {
+  if (value === undefined || value === null || typeof value === 'string') return value;
+  throw Error('Media phải là tên file hoặc null.');
+}
+
 export function parseProjectFile(text) {
   let raw;
   try {
@@ -148,13 +155,16 @@ export function parseProjectFile(text) {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('File project phải là một object JSON.');
   if (raw.version !== PROJECT_FILE_VERSION) throw Error(`File project phải có version ${PROJECT_FILE_VERSION}.`);
+  if (raw.media !== undefined && (!raw.media || typeof raw.media !== 'object' || Array.isArray(raw.media))) {
+    throw Error('Media phải là một object JSON.');
+  }
   const project = validateProject(raw);
   return {
     ...project,
     cues: preserveConfirmed(project.cues, raw.cues),
     media: {
-      audio: typeof raw.media?.audio === 'string' ? raw.media.audio : null,
-      video: typeof raw.media?.video === 'string' ? raw.media.video : null,
+      audio: parseMediaField(raw.media?.audio),
+      video: parseMediaField(raw.media?.video),
     },
   };
 }

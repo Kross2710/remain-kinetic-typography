@@ -6,6 +6,11 @@
   width: 100%;
   z-index: 1;
   pointer-events: none;
+  /* Match the export layout: the lyric is a grid item in the full-canvas
+     lyricGrid, so the wrapper must stretch to the canvas height for the
+     lyric's align-self:end (bottom presets) to resolve against the same
+     coordinates in preview and export. */
+  align-self: stretch;
 }
 
 .studio-preview-lyric[data-preview-lyric-pointer] [data-word-active] {

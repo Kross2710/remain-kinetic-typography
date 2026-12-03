@@ -1,4 +1,4 @@
-import {useCallback,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {useLayoutEffect,useMemo,useState} from 'react';
 import {AbsoluteFill,Html5Audio,OffthreadVideo,Sequence,interpolate,interpolateColors,useCurrentFrame,useDelayRender,useRemotionEnvironment,useVideoConfig} from 'remotion';
 import {activeAt,type Cue,type Project} from './project.mjs';
 import {FONT_STACKS,PRESETS,resolveMotion} from './effects.mjs';
@@ -12,6 +12,7 @@ import {VideoTrack,useVideoTrack} from './components/VideoTrack';
 import {activeSceneCues} from './lyric-attachment.mjs';
 import {activeSongCue,lyricBlocks} from './lyric-blocks.mjs';
 import {perspectiveMatrix3d,type PerspectiveCorners} from './perspective.mjs';
+import {cueFade} from './cue-fade.mjs';
 import {firstWhisperFrame,whisperStack} from './whisper.mjs';
 
 export type SceneProps = {project:Project; audioSrc:string|null; videoSrc:string|null; videoSources?:Record<string,string>} & LyricPicking;
@@ -29,22 +30,32 @@ const HK97_SERIF_URL=new URL('./assets/fonts/liberation-serif-italic.ttf',import
 const FONT_FACE=`@font-face{font-family:'Cormorant Garamond';src:url('${CORMORANT_URL}') format('truetype');font-style:italic;font-weight:500;font-display:block}
 @font-face{font-family:'HK97 Serif';src:url('${HK97_SERIF_URL}') format('truetype');font-style:italic;font-weight:400;font-display:block}`;
 const BUNDLED_FONT_KEYS=new Set(['cormorant','times']);
+// document.fonts.load() descriptors for each bundled font key. Only the fonts
+// a project actually uses are awaited, so a corrupt font that is declared but
+// not used cannot fail the render.
+const BUNDLED_FONT_LOADS:Record<string,string>={
+  cormorant:'italic 500 16px "Cormorant Garamond"',
+  times:'italic 400 16px "HK97 Serif"',
+};
+// Human-readable names so a load failure can report the exact bundled font.
+const BUNDLED_FONT_NAMES:Record<string,string>={
+  cormorant:'Cormorant Garamond',
+  times:'HK97 Serif',
+};
 
 export function defaultLyricCorners():PerspectiveCorners {
   const {left,top,right,bottom}=lyricPlane;
   return [{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}];
 }
 
-function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared,height,cueDuration}:{cue:Cue;project:Project;time:number;sizeBase:number;hasVideo:boolean;exit?:number;shared?:ReturnType<typeof composeWebText>;height:number;cueDuration:number}) {
+function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared,height,cueDuration,fadeStart}:{cue:Cue;project:Project;time:number;sizeBase:number;hasVideo:boolean;exit?:number;shared?:ReturnType<typeof composeWebText>;height:number;cueDuration:number;fadeStart:number}) {
   const effect=cue.effect ?? project.effect ?? PRESETS.classic;
   const aurora=effect.preset==='aurora';
   const fade=effect.fade===true;
   const offset=time-cue.start;
   const size=sizeBase*(cue.text.length>60 ? .8 : 1)*effect.size;
-  // Clamp the entry to the cue duration so very short lines still reach full
-  // opacity before the line ends (instead of fading in across a gap).
-  const entryDur=fade?Math.min(effect.entry,cueDuration):effect.entry;
-  const incoming=fade?smooth(offset/entryDur):(aurora?smooth(offset/effect.entry):1);
+  const incoming=aurora?smooth(offset/effect.entry):1;
+  const fadeOpacity=fade?cueFade(time-fadeStart,cueDuration,effect.entry,effect.exit ?? .4).opacity:1;
   const word=activeAt([cue],time)[1];
   const motion=exit ?? 0;
   const driftPx=shared?.drift!=null?shared.drift*size:0;
@@ -52,7 +63,7 @@ function LyricLine({cue,project,time,sizeBase,hasVideo,exit,shared,height,cueDur
   const replacesEntry=Boolean(entry || shared?.ink);
   const blur=(entry?.blur ?? 0)+(fade?0:motion*4);
   return <div data-motion-drift={shared?.drift!=null?true:undefined} data-shared-entry={entry?true:undefined} data-lyric-preset={exit===undefined?effect.preset:undefined} data-outgoing-lyric={exit!==undefined?true:undefined} aria-label={exit===undefined?cue.text:undefined} aria-hidden={exit!==undefined?true:undefined}
-    style={{gridArea:'1 / 1',position:'relative',zIndex:exit!==undefined?0:1,width:fade?'85%':'88%',textAlign:'center',fontSize:size,fontFamily:FONT_STACKS[effect.font],fontStyle:effect.font==='cormorant'||effect.font==='times'?'italic':undefined,lineHeight:1.12,letterSpacing:effect.letterSpacing!==undefined?`${effect.letterSpacing}px`:'-.045em',overflowWrap:'anywhere',alignSelf:fade&&effect.position==='bottom'?'end':undefined,marginBottom:fade&&effect.position==='bottom'?Math.round(height*.08):undefined,textShadow:hasVideo?'0 2px 10px #000b':undefined,opacity:(1-motion)*(entry?.opacity ?? 1)*(fade?incoming:1),filter:blur?`blur(${blur}px)`:undefined,transform:replacesEntry?`translateY(${(entry?.lift ?? 0)-motion*.9*size+driftPx}px) scale(${(entry?.zoom ?? 1)*(1-motion*.09)})`:fade?undefined:aurora||motion?`translateY(${((1-incoming)*.14-motion*.9)*size+driftPx}px) scale(${1-motion*.09})`:driftPx?`translateY(${driftPx}px)`:undefined}}>
+    style={{gridArea:'1 / 1',position:'relative',zIndex:exit!==undefined?0:1,width:fade?'85%':'88%',textAlign:'center',fontSize:size,fontFamily:FONT_STACKS[effect.font],fontStyle:effect.font==='cormorant'||effect.font==='times'?'italic':undefined,lineHeight:1.12,letterSpacing:effect.letterSpacing!==undefined?`${effect.letterSpacing}px`:'-.045em',overflowWrap:'anywhere',alignSelf:fade&&effect.position==='bottom'?'end':undefined,marginBottom:fade&&effect.position==='bottom'?Math.round(height*.08):undefined,textShadow:hasVideo?'0 2px 10px #000b':undefined,opacity:(1-motion)*(entry?.opacity ?? 1)*fadeOpacity,filter:blur?`blur(${blur}px)`:undefined,transform:replacesEntry?`translateY(${(entry?.lift ?? 0)-motion*.9*size+driftPx}px) scale(${(entry?.zoom ?? 1)*(1-motion*.09)})`:fade?undefined:aurora||motion?`translateY(${((1-incoming)*.14-motion*.9)*size+driftPx}px) scale(${1-motion*.09})`:driftPx?`translateY(${driftPx}px)`:undefined}}>
     {cue.words.map((w,i)=>{
       const p=interpolate(offset-i*effect.stagger,[0,effect.entry],[0,1],{extrapolateLeft:'clamp',extrapolateRight:'clamp'});
       const easing=aurora?smooth(p):p;
@@ -78,32 +89,52 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   const {fps,width,height}=useVideoConfig();
   const t=frame/fps;
   // Only self-hosted fonts need to be awaited; legacy presets use system fonts.
-  const usesBundled=Boolean(
-    (project.effect?.font && BUNDLED_FONT_KEYS.has(project.effect.font)) ||
-    project.cues.some(c=>c.effect?.font && BUNDLED_FONT_KEYS.has(c.effect.font))
-  );
+  // Track which bundled fonts the project actually uses so a corrupt font that
+  // is declared but unused does not fail the render.
+  const bundledFonts=useMemo(()=>{
+    const keys=new Set<string>();
+    const add=(font?:string)=>{if(font && BUNDLED_FONT_KEYS.has(font))keys.add(font);};
+    for(const cue of project.cues)add((cue.effect ?? project.effect ?? PRESETS.classic).font);
+    return keys;
+  },[project.effect,project.cues]);
+  const usesBundled=bundledFonts.size>0;
   const {delayRender,continueRender,cancelRender}=useDelayRender();
   const {isRendering}=useRemotionEnvironment();
-  const fontHandle=useRef<number|null>(null);
   const [fontFailure,setFontFailure]=useState('');
-  const releaseFont=useCallback(()=>{
-    if(fontHandle.current!==null){continueRender(fontHandle.current);fontHandle.current=null;}
-  },[continueRender]);
-  const reportFontFailure=useCallback((error:unknown)=>{
-    setFontFailure(error instanceof Error?error.message:String(error));
-    if(isRendering)cancelRender(error);
-    releaseFont();
-  },[isRendering,cancelRender,releaseFont]);
   useLayoutEffect(()=>{
+    setFontFailure('');
     if(!usesBundled)return;
     const handle=delayRender('Loading fonts');
-    fontHandle.current=handle;
-    Promise.all([
-      document.fonts.load('italic 500 16px "Cormorant Garamond"'),
-      document.fonts.load('italic 400 16px "HK97 Serif"'),
-    ]).then(()=>{releaseFont();}).catch(error=>{reportFontFailure(error);});
-    return ()=>releaseFont();
-  },[usesBundled,delayRender,releaseFont,reportFontFailure]);
+    let disposed=false;
+    let released=false;
+    // A completion can only release its own generation, once. Cleanup may
+    // already have released it while a later generation is still loading.
+    const releaseFont=()=>{
+      if(released)return;
+      released=true;
+      continueRender(handle);
+    };
+    // Await only the fonts this project uses, one at a time, so a failure
+    // report names the exact bundled font that is missing or corrupt.
+    (async()=>{
+      for(const key of bundledFonts){
+        try{
+          await document.fonts.load(BUNDLED_FONT_LOADS[key]);
+          if(disposed)return;
+        }catch(error){
+          if(disposed)return;
+          const message=`Could not load bundled font "${BUNDLED_FONT_NAMES[key]}": ${error instanceof Error ? error.message : String(error)}`;
+          const failure=new Error(message);
+          setFontFailure(failure.message);
+          if(isRendering)cancelRender(failure);
+          releaseFont();
+          return;
+        }
+      }
+      releaseFont();
+    })();
+    return ()=>{disposed=true;releaseFont();};
+  },[usesBundled,bundledFonts,delayRender,continueRender,cancelRender,isRendering]);
 
   const entries=useVideoTrack(project.videoTrack,videoSources);
   const legacyVideo=project.videoTrack===undefined ? videoSrc : null;
@@ -146,12 +177,14 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   function drawCue(target:Cue,time:number,end:number,exit?:number,originalIndex?:number){
     const style=target.effect ?? project.effect ?? PRESETS.classic;
     const settings=resolveMotion(project.effect,target.motion);
-    const cueDuration=Math.max(end-target.start,0.05);
+    // Independent block trims affect the fade window, not karaoke timestamps.
+    const fadeStart=target.timing?(target.timing.startFrame-target.timing.offsetFrames)/fps:target.start;
+    const cueDuration=Math.max(end-fadeStart,1/fps);
     const shared=settings.enter||settings.wipe||settings.ink||settings.drift
       ? composeWebText(target,style,time,end,settings):undefined;
     const native=style.preset==='whisper'
       ? <WhisperLine key={target.start} cue={target} effect={style} time={time} scale={scale} hasVideo={hasVideo} past={exit!==undefined} shared={shared}/>
-      : <LyricLine key={target.start} cue={target} project={project} time={time} sizeBase={sizeBase} hasVideo={hasVideo} exit={exit} shared={shared} height={height} cueDuration={cueDuration}/>;
+      : <LyricLine key={target.start} cue={target} project={project} time={time} sizeBase={sizeBase} hasVideo={hasVideo} exit={exit} shared={shared} height={height} cueDuration={cueDuration} fadeStart={fadeStart}/>;
     const lyric=originalIndex!==undefined && (onPickLyric || onLyricPointerDown)
       ? <PreviewLyric key={target.start} index={originalIndex} text={target.text} onPickLyric={onPickLyric} onLyricPointerDown={onLyricPointerDown}>{native}</PreviewLyric>
       : native;
@@ -176,9 +209,12 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
       const age=t-nextStart;
       const past=songCues[i];
       const pastEffect=past.effect ?? project.effect ?? PRESETS.classic;
-      const pastDuration=Math.max(nextStart-past.start,0.05);
-      // Fade presets clamp the exit to the cue duration; legacy aurora keeps .9s.
-      const exitDur=pastEffect.fade===true?Math.min(pastEffect.exit ?? .4, pastDuration):.9;
+      // Fade presets now fade out within their own window (handled by the
+      // current cue), so they must not be rendered as outgoing lines again —
+      // that would re-fade a line that is already fully gone.
+      if(pastEffect.fade===true)continue;
+      // Legacy aurora keeps a .9s exit after the cue ends.
+      const exitDur=.9;
       if(age>=exitDur)break;
       const wasWhisper=pastEffect.preset==='whisper';
       if(i<line-2 && (whisperHandoff || wasWhisper))continue;
