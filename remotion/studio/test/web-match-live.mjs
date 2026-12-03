@@ -28,7 +28,7 @@ const refUrl=`http://127.0.0.1:${web.address().port}`;
 const studio=await startStudioServer({port:0,bindHost:'127.0.0.1',dev:true});
 const studioUrl=`http://127.0.0.1:${studio.address().port}`;
 const errors=[];
-const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:4*1024*1024});
+const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:16*1024*1024});
 const probe=(...args)=>execFileSync('ffprobe',['-v','error',...args],{encoding:'utf8'});
 let browser;
 try{
@@ -168,15 +168,22 @@ try{
     const mp4=join(out,'web-match.mp4');
     await writeFile(mp4,Buffer.from(await file.arrayBuffer()));
     const {streams}=JSON.parse(probe('-show_entries','stream=codec_name,width,height,nb_frames','-of','json',mp4));
-    assert.equal(streams[0].codec_name,'h264');assert.equal(streams[0].width,1280);assert.equal(streams[0].height,720);
+    assert.equal(streams[0].codec_name,'h264');assert.equal(streams[0].width,1920);assert.equal(streams[0].height,1080);
     assert.equal(Number(streams[0].nb_frames),endFrame-startFrame);assert.equal(streams[1]?.codec_name,'aac');
+    // Bring the native-resolution previews to the 1920x1080 master size with the
+    // exact same filter the export uses, so the pixel comparison is apples-to-apples.
+    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black','-frames:v','1','-threads:v','1',target);
     const rgb=path=>ff('-i',path,'-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-');
     for(const frame of samples){
       const shot=join(out,`mp4-f${frame}.png`);
       ff('-i',mp4,'-vf',`select=eq(n\\,${frame-startFrame})`,'-frames:v','1','-threads:v','1',shot);
-      const actual=rgb(shot),web=rgb(join(out,`index-f${frame}.png`)),preview=rgb(join(out,`studio-f${frame}.png`));
+      const web1080=join(out,`index-f${frame}-1080.png`);
+      const preview1080=join(out,`studio-f${frame}-1080.png`);
+      upscaleTo1080(join(out,`index-f${frame}.png`),web1080);
+      upscaleTo1080(join(out,`studio-f${frame}.png`),preview1080);
+      const actual=rgb(shot),web=rgb(web1080),preview=rgb(preview1080);
       function psnr(a,b){
-        assert.equal(a.length,1280*720*3);assert.equal(b.length,a.length);
+        assert.equal(a.length,1920*1080*3);assert.equal(b.length,a.length);
         let error=0;for(let i=0;i<a.length;i++)error+=(a[i]-b[i])**2;
         return 10*Math.log10(255**2/(error/a.length));
       }

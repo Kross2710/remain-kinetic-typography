@@ -180,7 +180,7 @@ try {
     await (await download).saveAs(output);
     const meta=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',output],{encoding:'utf8'}));
     const video=meta.streams.find(s=>s.codec_type==='video');
-    assert.deepEqual([video.codec_name,video.width,video.height,video.r_frame_rate,video.nb_frames],['h264',720,1280,'30/1','900']);
+    assert.deepEqual([video.codec_name,video.width,video.height,video.r_frame_rate,video.nb_frames],['h264',1920,1080,'30/1','900']);
     assert.ok(meta.streams.some(s=>s.codec_type==='audio' && s.codec_name==='aac'));
     assert.ok(Math.abs(Number(meta.format.duration)-30)<.1);
     const meter = spawnSync('ffmpeg',['-hide_banner','-i',output,'-map','0:a:0','-af','volumedetect','-f','null','-'],{encoding:'utf8'});

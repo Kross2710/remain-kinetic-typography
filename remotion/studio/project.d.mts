@@ -1,8 +1,18 @@
 import type {Effect,LineMotionSettings,SongSection} from './effects.mjs';
+import type {PerspectiveCorners} from './perspective.mjs';
+import type {VideoClip} from './video-track.mjs';
+import type {BackgroundEffect} from './background-effects.mjs';
+export type {VideoClip} from './video-track.mjs';
+export type {BackgroundEffect, BackgroundEffectKind} from './background-effects.mjs';
 export type Word = {text:string; start:number; confirmed?:boolean; emphasis?:boolean};
-export type Cue = {text:string; start:number; words:Word[]; effect?:Effect; hook?:boolean; motion?:LineMotionSettings};
+export type CuePerspective = {corners:PerspectiveCorners; aspect:'wide'|'tall'};
+export type CueAttachment = {end:number; segments:{clipId:string; offsetFrames:number}[]};
+/** Exclusive window in song frames, or in the attachment reference clock. Subtract the offset to obtain the karaoke frame. */
+export type CueTiming = {startFrame:number; endFrame:number; offsetFrames:number};
+export type Cue = {text:string; start:number; words:Word[]; effect?:Effect; hook?:boolean; motion?:LineMotionSettings; perspective?:CuePerspective; attachment?:CueAttachment; timing?:CueTiming};
 export type RenderRange = {startFrame:number; endFrame:number};
-export type Project = {width:number; height:number; durationInFrames:number; cues:Cue[]; videoDurationInFrames?:number; renderRange?:RenderRange; effect?:Effect; sections?:SongSection[]; showSections?:boolean};
+/** Omit backgroundEffects for implicit legacy behavior; [] explicitly disables the track. */
+export type Project = {width:number; height:number; durationInFrames:number; cues:Cue[]; videoTrack?:VideoClip[]; videoDurationInFrames?:number; backgroundEffects?:BackgroundEffect[]; renderRange?:RenderRange; effect?:Effect; sections?:SongSection[]; showSections?:boolean};
 export const FPS:number;
 export const MAX_SECONDS:number;
 export const DEMO_SECONDS:number;

@@ -1,9 +1,9 @@
-// Editor foundation for Remain Studio: cue history (undo/redo), timeline zoom
+// Editor foundation for Remain Studio: timeline history (undo/redo), timeline zoom
 // state, and the .json project file format.
 //
 // Everything here is pure — no React, no DOM — so it runs under `node --test`
 // and so the React reducer stays side-effect free: event handlers compute the
-// next cues (and catch validation errors), then commit the result.
+// next cues or tracks (and catch validation errors), then commit the result.
 import {validateProject} from './project.mjs';
 
 export const HISTORY_LIMIT = 100;
@@ -18,8 +18,15 @@ const clamp = (min, value, max) => Math.min(Math.max(value, min), max);
 
 // ---------------------------------------------------------------- history ---
 
-export function createEditor(cues) {
-  return {cues, past: [], future: []};
+function snapshot({cues, videoTrack, backgroundEffects}) {
+  const current = {cues};
+  if (videoTrack !== undefined) current.videoTrack = videoTrack;
+  if (backgroundEffects !== undefined) current.backgroundEffects = backgroundEffects;
+  return current;
+}
+
+export function createEditor(cues, videoTrack, backgroundEffects) {
+  return {...snapshot({cues, videoTrack, backgroundEffects}), past: [], future: []};
 }
 
 export const canUndo = state => state.past.length > 0;
@@ -28,23 +35,24 @@ export const canRedo = state => state.future.length > 0;
 export function editorReducer(state, action) {
   switch (action.type) {
     case 'commit': {
-      // A mutation that produced the same cues must not pollute the history.
-      if (action.cues === state.cues) return state;
-      return {cues: action.cues, past: [...state.past, state.cues].slice(-HISTORY_LIMIT), future: []};
+      // An edit to one lane preserves the other tracks when not provided.
+      const {cues, videoTrack = state.videoTrack, backgroundEffects = state.backgroundEffects} = action;
+      if (cues === state.cues && videoTrack === state.videoTrack && backgroundEffects === state.backgroundEffects) return state;
+      return {...snapshot({cues, videoTrack, backgroundEffects}), past: [...state.past, snapshot(state)].slice(-HISTORY_LIMIT), future: []};
     }
     case 'undo': {
       if (!state.past.length) return state;
-      return {cues: state.past.at(-1), past: state.past.slice(0, -1), future: [state.cues, ...state.future].slice(0, HISTORY_LIMIT)};
+      return {...state.past.at(-1), past: state.past.slice(0, -1), future: [snapshot(state), ...state.future].slice(0, HISTORY_LIMIT)};
     }
     case 'redo': {
       if (!state.future.length) return state;
-      return {cues: state.future[0], past: [...state.past, state.cues].slice(-HISTORY_LIMIT), future: state.future.slice(1)};
+      return {...state.future[0], past: [...state.past, snapshot(state)].slice(-HISTORY_LIMIT), future: state.future.slice(1)};
     }
     case 'reset': {
-      // Loading a project replaces the editing session: the previous cues are
-      // not something the user should be able to undo back into.
-      if (action.cues === state.cues) return state;
-      return {cues: action.cues, past: [], future: []};
+      // Loading replaces all tracks and starts a fresh history.
+      const {cues, videoTrack, backgroundEffects} = action;
+      if (cues === state.cues && videoTrack === state.videoTrack && backgroundEffects === state.backgroundEffects && !canUndo(state) && !canRedo(state)) return state;
+      return createEditor(cues, videoTrack, backgroundEffects);
     }
     default:
       throw Error(`Action editor không được biết: ${action.type}`);
@@ -122,11 +130,20 @@ export function serializeProject({project, renderRange, media}) {
   if (clean.sections !== undefined) file.sections=clean.sections;
   if (clean.showSections) file.showSections=true;
   if (clean.videoDurationInFrames !== undefined) file.videoDurationInFrames = clean.videoDurationInFrames;
+  if (clean.videoTrack !== undefined) file.videoTrack=clean.videoTrack;
+  if (clean.backgroundEffects !== undefined) file.backgroundEffects = clean.backgroundEffects;
   if (clean.renderRange !== undefined) file.renderRange = clean.renderRange;
   // Media bytes cannot live in JSON (the editor holds object URLs), so the
   // file records the names and the user re-picks the same files on load.
   file.media = {audio: media?.audio ?? null, video: media?.video ?? null};
   return JSON.stringify(file, null, 2);
+}
+
+// Preserve omission (legacy attachment), null (intentional removal), and an
+// exact file name (relink). Invalid metadata must never become a removal.
+function parseMediaField(value) {
+  if (value === undefined || value === null || typeof value === 'string') return value;
+  throw Error('Media phải là tên file hoặc null.');
 }
 
 export function parseProjectFile(text) {
@@ -138,13 +155,16 @@ export function parseProjectFile(text) {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('File project phải là một object JSON.');
   if (raw.version !== PROJECT_FILE_VERSION) throw Error(`File project phải có version ${PROJECT_FILE_VERSION}.`);
+  if (raw.media !== undefined && (!raw.media || typeof raw.media !== 'object' || Array.isArray(raw.media))) {
+    throw Error('Media phải là một object JSON.');
+  }
   const project = validateProject(raw);
   return {
     ...project,
     cues: preserveConfirmed(project.cues, raw.cues),
     media: {
-      audio: typeof raw.media?.audio === 'string' ? raw.media.audio : null,
-      video: typeof raw.media?.video === 'string' ? raw.media.video : null,
+      audio: parseMediaField(raw.media?.audio),
+      video: parseMediaField(raw.media?.video),
     },
   };
 }

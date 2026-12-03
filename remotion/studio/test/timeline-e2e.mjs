@@ -15,6 +15,10 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
+  // This test exercises the legacy ripple, which is still used by Web Match.
+  await page.getByRole('tab',{name:'Hiệu ứng',exact:true}).click();
+  await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('web-match');
+  await page.getByRole('tab',{name:'Canh từ',exact:true}).click();
   const slider = page.getByRole('slider', {name: 'Vị trí timeline'});
   const viewport = page.locator('.timeline-viewport');
   const ruler = page.locator('.timeline-ruler');

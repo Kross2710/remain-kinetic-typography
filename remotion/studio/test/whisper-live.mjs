@@ -27,7 +27,7 @@ const legacyGolden=await access(join(out,`classic-f${samples[0]}.png`)).then(()=
 const audio=await readFile(new URL('../../../assets/audio/clip.mp3',import.meta.url));
 const server=await startStudioServer({port:0,bindHost:'127.0.0.1',dev:true});
 const base=`http://127.0.0.1:${server.address().port}`;
-const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:4*1024*1024});
+const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:16*1024*1024});
 const probe=(...args)=>execFileSync('ffprobe',['-v','error',...args],{encoding:'utf8'});
 let browser;
 try {
@@ -82,7 +82,7 @@ try {
     const {streams}=JSON.parse(probe('-show_entries','stream=codec_name,width,height,nb_frames','-of','json',path));
     const frames=p.renderRange.endFrame-p.renderRange.startFrame;
     const {codec_name,width,height,nb_frames}=streams[0];
-    assert.deepEqual({codec_name,width,height,nb_frames},{codec_name:'h264',width:p.width,height:p.height,nb_frames:String(frames)});
+    assert.deepEqual({codec_name,width,height,nb_frames},{codec_name:'h264',width:1920,height:1080,nb_frames:String(frames)});
     assert.equal(streams[1]?.codec_name,'aac');
     console.log(`${label}: ${frames} frames, ${elapsed.toFixed(2)} s, ${(frames/elapsed).toFixed(2)} fps (end-to-end)`);
     return path;
@@ -153,12 +153,15 @@ try {
     await seek(31);
     assert.equal(await trail.evaluate(el=>el.style.transform),poseBefore,'Mixed preset handoff must sample the last visible frame');
     const mp4=await render('whisper',{...p,cues:loaded.cues});
+    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black','-frames:v','1','-threads:v','1',target);
     for(const frame of samples){
       const file=join(out,`whisper-mp4-f${frame}.png`);
       ff('-i',mp4,'-vf',`select=eq(n\\,${frame-p.renderRange.startFrame})`,'-frames:v','1','-threads:v','1',file);
       const rgb=path=>ff('-i',path,'-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-');
-      const actual=rgb(file), expected=rgb(join(out,`whisper-preview-f${frame}.png`));
-      assert.equal(expected.length,720*1280*3);
+      const expected1080=join(out,`whisper-preview-f${frame}-1080.png`);
+      upscaleTo1080(join(out,`whisper-preview-f${frame}.png`),expected1080);
+      const actual=rgb(file), expected=rgb(expected1080);
+      assert.equal(expected.length,1920*1080*3);
       assert.equal(actual.length,expected.length);
       let error=0;
       for(let i=0;i<actual.length;i++) error+=(actual[i]-expected[i])**2;

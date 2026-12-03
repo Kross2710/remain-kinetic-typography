@@ -98,7 +98,7 @@ try {
   const meta = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format',
     '-of', 'json', join(scratch, 'clip.mp4')], {encoding: 'utf8'}));
   const video = meta.streams.find(stream => stream.codec_type === 'video');
-  assert.deepEqual([video.codec_name, video.width, video.height, video.nb_frames], ['h264', 720, 1280, '90']);
+  assert.deepEqual([video.codec_name, video.width, video.height, video.nb_frames], ['h264', 1920, 1080, '90']);
   console.log(`Verified MP4: ${video.codec_name} ${video.width}x${video.height}, ${video.nb_frames} frames, `
     + `${samples.length} progress samples over ${((Date.now() - started) / 1000).toFixed(1)}s.`);
 } finally {

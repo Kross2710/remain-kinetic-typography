@@ -3,24 +3,39 @@ import {contentWidth,timeToX,xToTime,type View} from '../editor.mjs';
 import {FPS,type Cue} from '../project.mjs';
 import {moveCue,snapTime,trimCue,rulerTicks,visibleCues} from '../timeline.mjs';
 import {useWaveform} from './useWaveform';
+import {VideoClipControls,VideoLane,type VideoEdits} from './VideoLane';
+import {LyricBlockLane} from './LyricBlockLane';
+import {BackgroundEffectLane,BackgroundEffectPalette,type BackgroundEffectDrop,type BackgroundEffectEdits} from './BackgroundEffectLane';
+import {clipSpans} from '../video-track.mjs';
 
 type MediaClip={name:string;seconds:number;src?:string};
 const TOUCH_SLOP=8;
 type Props={
   viewport:RefObject<HTMLDivElement|null>; viewportWidth:number; view:View;
   length:number; frame:number; cues:Cue[]; allCues:Cue[]; liveLine:number; selectedLine:number|null; snapEnabled:boolean;
-  video:MediaClip|null; audio:MediaClip|null;
-  onScroll:(x:number)=>void; onSeek:(frame:number)=>void; onPickCue:(index:number)=>void; onCommit:(cues:Cue[])=>void;
+  video:MediaClip|null; audio:MediaClip|null; videoEdits?:VideoEdits; lyricBlockEditing?:boolean;
+  backgroundEffectEdits?:BackgroundEffectEdits;
+  onScroll:(x:number)=>void; onSeek:(frame:number)=>void; onPickCue:(index:number,timelineFrame?:number)=>void; onCommit:(cues:Cue[])=>void;
 };
 
-export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,allCues,liveLine,selectedLine,snapEnabled,video,audio,onScroll,onSeek,onPickCue,onCommit}:Props) {
+export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,allCues,liveLine,selectedLine,snapEnabled,video,audio,videoEdits,lyricBlockEditing=false,backgroundEffectEdits,onScroll,onSeek,onPickCue,onCommit}:Props) {
   const duration=length/FPS;
+  const effectLane=useRef<HTMLDivElement>(null);
+  const [effectSelection,setEffectSelection]=useState<string>();
+  const [effectDrop,setEffectDrop]=useState<BackgroundEffectDrop|null>(null);
+  const selectedEffect=backgroundEffectEdits?.effects.find(effect=>effect.id===effectSelection&&effect.startFrame<length);
+  const effectTrackProps={lane:effectLane,viewport,view,length,selected:selectedEffect};
   const [preview,setPreview]=useState<Cue[]|null>(null);
+  const [videoSelection,setVideoSelection]=useState<string>();
+  const videoClips=videoEdits?.clips;
+  const videoSpans=useMemo(()=>clipSpans(videoClips ?? []),[videoClips]);
+  const selectedVideo=videoSpans.find(c=>c.id===videoSelection) ?? videoSpans.find(c=>c.startFrame<=frame && frame<c.endFrame) ?? videoSpans[0];
   const displayed=preview?.filter(c=>c.start<duration) ?? cues;
   const cueGesture=useRef<{index:number;x:number;original:Cue[];latest:Cue[];moved:boolean;trim:boolean}|null>(null);
   const suppressClick=useRef(false);
   const [focusedCue,setFocusedCue]=useState<number>();
   const pendingCueFocus=useRef<number|undefined>(undefined);
+  const lyricNavigation=useRef<((end:boolean)=>void)|null>(null);
   const gesture=useRef<{x:number;y:number;scrubbing:boolean}|null>(null);
   const ticks=useMemo(()=>rulerTicks(view,viewportWidth,duration),[view,viewportWidth,duration]);
   const blocks=useMemo(()=>visibleCues(displayed,view,viewportWidth,duration,focusedCue),[displayed,view,viewportWidth,duration,focusedCue]);
@@ -115,12 +130,18 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
     {kind==='audio' && waveform.map(({x,amplitude},index)=><span key={index} className="waveform-bar" aria-hidden="true" style={{left:x,height:`${Math.max(2,amplitude*32)}px`}}/>)}
   </div>;
 
-  return <div className="timeline-grid">
-    <div className="timeline-labels" aria-hidden="true"><span>Thời gian</span><span>Video</span><span>Nhạc</span><span>Lời</span></div>
+  return <><div className="timeline-grid">
+    <div className="timeline-labels" aria-hidden="true"><span>Thời gian</span><span>Video</span><span>Nhạc</span><span>Lời</span>{backgroundEffectEdits && <span className="background-effect-label">Hiệu ứng</span>}</div>
     <input id="timeline" aria-label="Vị trí timeline" aria-valuetext={`${(frame/FPS).toFixed(2)} giây`} type="range" min={0} max={length-1} step={1} value={frame} onChange={e=>onSeek(Number(e.target.value))}/>
     <div className="timeline-viewport" ref={viewport} role="region" aria-label="Thước thời gian và các làn"
-      aria-description="Dùng Home hoặc End để tới đoạn lời đầu hoặc cuối. Trên dòng lời, trái/phải chuyển dòng, Enter tua, Shift+trái/phải dời dòng một khung, Alt+Shift+trái/phải sửa ranh giới phải." tabIndex={0}
-      onKeyDown={e=>{if (e.target===e.currentTarget) moveCueFocus(e);}}
+      aria-description={lyricBlockEditing?'Dùng Home hoặc End để tới khối lời đầu hoặc cuối. Trên khối lời, trái/phải chuyển khối, Enter tua, Shift+trái/phải dời một khung. Trên tay nắm, trái/phải chỉnh một khung.':'Dùng Home hoặc End để tới đoạn lời đầu hoặc cuối. Trên dòng lời, trái/phải chuyển dòng, Enter tua, Shift+trái/phải dời dòng một khung, Alt+Shift+trái/phải sửa ranh giới phải.'} tabIndex={0}
+      onKeyDown={e=>{
+        if (e.target!==e.currentTarget) return;
+        if (!lyricBlockEditing) {moveCueFocus(e);return;}
+        if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key==='Home' || e.key==='End')) {
+          e.preventDefault();lyricNavigation.current?.(e.key==='End');
+        }
+      }}
       onScroll={e=>{if (e.target===e.currentTarget) onScroll(e.currentTarget.scrollLeft);}}>
       <div className="track-strip" style={{width:contentWidth(duration,view)}}>
         <div className="timeline-ruler" aria-hidden="true" onPointerDown={startScrub}
@@ -128,8 +149,11 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
           {ticks.map(({x,label})=><span key={x} className={`timeline-tick${label?' major':''}`} style={{left:x}}>{label}</span>)}
         </div>
         <div className="timeline-lanes" onClick={e=>{if (!(e.target as Element).closest('button')) seekAt(e.clientX);}}>
-          {mediaTrack(video,'Chưa có video','video')}
+          {videoEdits?<VideoLane edits={videoEdits} view={view} spans={videoSpans} selected={selectedVideo?.id} onSelect={setVideoSelection}/>:mediaTrack(video,'Chưa có video','video')}
           {mediaTrack(audio,'Chưa có nhạc','audio')}
+          {lyricBlockEditing ? <LyricBlockLane viewport={viewport} viewportWidth={viewportWidth} view={view} length={length}
+            cues={allCues} clips={videoClips} frame={frame} liveLine={liveLine} selectedLine={selectedLine}
+            snapEnabled={snapEnabled} onCommit={onCommit} onPickCue={onPickCue} navigationRef={lyricNavigation}/> :
           <div className="track lyric-track">
             {blocks.map(({index:i,x,width})=>{
               const cue=displayed[i];
@@ -152,10 +176,14 @@ export function TimelineTracks({viewport,viewportWidth,view,length,frame,cues,al
                 {displayed[i+1] && <span className="cue-trim-handle" aria-hidden="true" title="Kéo để sửa ranh giới với dòng tiếp" style={{pointerEvents:'auto',position:'absolute',right:0,top:0,bottom:0,width:'12px',zIndex:2}}/>}
               </button>;
             })}
-          </div>
+          </div>}
+          {backgroundEffectEdits && <BackgroundEffectLane {...effectTrackProps} edits={backgroundEffectEdits} drop={effectDrop} onSelect={setEffectSelection}/>}
         </div>
         <div className="timeline-playhead" aria-hidden="true" style={{left:timeToX(frame/FPS,view)}}/>
       </div>
     </div>
-  </div>;
+  </div>
+    {backgroundEffectEdits && <BackgroundEffectPalette {...effectTrackProps} edits={backgroundEffectEdits} frame={frame} onDropPreview={setEffectDrop}/>}
+    {videoEdits && selectedVideo && <VideoClipControls edits={videoEdits} clip={selectedVideo} frame={frame} onSelect={setVideoSelection}/>}
+  </>;
 }
