@@ -20,21 +20,25 @@ const project = {
 const exec = promisify(execFile);
 // A minimal valid 16:9 H.264 MP4 used as the mock renderer's output so the
 // server's post-render 1080p upscale runs exactly like it does for a real render.
-let mockMp4;
-async function makeMockMp4() {
-  if (!mockMp4) {
-    const tmp = join(tmpdir(), `studio-mock-${randomUUID()}.mp4`);
-    await exec('ffmpeg', [
-      '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
-      '-t', '0.1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-      '-f', 'mp4', tmp,
-    ]);
-    mockMp4 = await readFile(tmp);
-    await rm(tmp, {force: true});
-  }
-  return mockMp4;
+const mockMp4s = new Map();
+async function makeMockMp4(frames = 30) {
+  const cached = mockMp4s.get(frames);
+  if (cached) return cached;
+  const tmp = join(tmpdir(), `studio-mock-${randomUUID()}.mp4`);
+  await exec('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=red:size=320x180:rate=30`,
+    '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+    '-f', 'mp4', tmp,
+  ]);
+  const bytes = await readFile(tmp);
+  await rm(tmp, {force: true});
+  mockMp4s.set(frames, bytes);
+  return bytes;
 }
-const render = async ({outputLocation}) => writeFile(outputLocation, await makeMockMp4());
+const render = async ({outputLocation, frameRange, inputProps}) => {
+  const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : inputProps?.project?.durationInFrames ?? 30;
+  await writeFile(outputLocation, await makeMockMp4(frames));
+};
 
 async function studio(t, options = {}) {
   const {startStudioServer} = await import('../server.mjs');
@@ -796,7 +800,8 @@ test('upscale probes read a resolved {stdout} so ffprobe output parses (execFile
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '-t', '0.1',
       '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-f', 'mp4', withAudio]);
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
-      '-t', '0.1', '-vf', 'scale=1920:1080', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'mp4', ten80]);
+      '-frames:v', '3', '-vf', 'scale=1920:1080:flags=lanczos:in_range=tv:out_range=tv,format=yuv420p',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-f', 'mp4', ten80]);
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
       '-t', '0.1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'mp4', small]);
 

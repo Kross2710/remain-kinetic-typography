@@ -1,4 +1,4 @@
-import {execFile, spawn} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createWriteStream} from 'node:fs';
@@ -9,15 +9,9 @@ import {networkInterfaces, tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
-import {promisify} from 'node:util';
 import express from 'express';
 import {FPS, MAX_SECONDS, clipCues, validateProject} from './project.mjs';
 import {videoTrackFrames} from './video-track.mjs';
-// promisify(execFile) is required because in this Node build the callback-based
-// execFile does not return a promise when called without a callback — it returns
-// the ChildProcess, so awaiting it would resolve to a stream, not {stdout}.
-const execFileAsync = promisify(execFile);
-
 const host = '127.0.0.1';
 const serverFile = fileURLToPath(import.meta.url);
 const renderEntry = fileURLToPath(new URL('./render-entry.tsx', import.meta.url));
@@ -47,6 +41,14 @@ const jobRecordGraceMs = 60_000;
 // A POST holds the single render slot from the moment it arrives, while it is
 // still reading the body. This placeholder is what a second tab sees.
 const acceptingUpload = 'accepting-upload';
+// Probes and the final master check must stop when the job is cancelled, and
+// must not wait forever when ffprobe stalls. Long jobs still get the same cap
+// as the upscale itself.
+const probeTimeoutMs = 15_000;
+const masterTimeoutMs = 4 * 60_000;
+const frameCountSlack = 1;
+const durationSlackSeconds = 2 / FPS;
+const aacPaddingSeconds = 0.08;
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -194,66 +196,183 @@ async function normalizeAudio(audio, project, workspace, signal) {
   return target;
 }
 
-// The render happens at the project's native resolution so fonts and type stay
-// sharp at the target size. The deliverable is a 1920x1080 master: scale up with
-// Lanczos, keep the aspect ratio and pad to black when the project is not 16:9,
-// then re-encode at a high-quality CRF so the extra resolution is not degraded.
-// The audio stream is copied when it is already MP4-compatible AAC to avoid a
-// lossy second encode; otherwise it is re-encoded to AAC 256k. It runs after the
-// render reaches 100%, so it does not get its own phase slice; the bar simply
-// holds until the master is ready.
-async function upscaleClip(input, workspace, signal) {
-  const output = join(workspace, 'clip-1080.mp4');
+// Synchronous publication claim. Node runs this and the cancel handler on one
+// thread, so exactly one of them wins: a claimed job rejects later cancels,
+// and an already-aborted job never starts the rename.
+function claimPublication(job) {
+  if (!job || job.publishing || job.status !== 'running' || job.controller.signal.aborted) return false;
+  job.publishing = true;
+  return true;
+}
+
+function parseRate(value) {
+  if (typeof value !== 'string' || value === '' || value === 'N/A' || value === '0/0') return null;
+  if (!value.includes('/')) {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  const [num, den] = value.split('/').map(Number);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) return null;
+  return num / den;
+}
+
+function probeOptions(file, options = {}) {
+  return {
+    workspace: dirname(file),
+    signal: options.signal ?? new AbortController().signal,
+    timeoutMs: options.timeoutMs ?? probeTimeoutMs,
+    captureStdout: true,
+  };
+}
+
+async function readProbe(file, args, options) {
+  let stdout;
   try {
-    const audioArgs = (await probeAudioCodec(input)) === 'aac'
-      ? ['-c:a', 'copy']
-      : ['-c:a', 'aac', '-b:a', '256k', '-ac', '2', '-ar', '48000'];
-    await runProcess('ffmpeg', [
-      '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
-      '-protocol_whitelist', 'file',
-      '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf', "scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black",
-      '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-      ...audioArgs,
-      '-movflags', '+faststart', output,
-    ], {workspace, signal, timeoutMs: 4 * 60_000});
-    // The master only becomes the deliverable once we know it is a valid
-    // 1920x1080 video; never replace the render with a corrupt or short master.
-    await assertIs1080Master(output);
-    // Replace the native-resolution render with the 1080p master; only the
-    // renamed clip.mp4 survives the cleanup loop that follows.
-    await rm(input, {force: true});
-    await rename(output, input);
+    stdout = await runProcess('ffprobe', ['-v', 'error', ...args, file], probeOptions(file, options));
   } catch (error) {
-    // Remove the partial master so a failed or cancelled upscale leaves no
-    // orphaned file; the rest of the workspace is removed by the job cleanup.
-    await rm(output, {force: true});
-    if (signal.aborted || error.code === 'ENOENT') throw error;
-    if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video upscaling timed out.');
-    throw new RequestError(422, 'Could not upscale the rendered video.');
+    if (options.signal?.aborted || error.code === 'JOB_TIMEOUT' || error.code === 'ENOENT') throw error;
+    throw new RequestError(422, 'The rendered video could not be read.');
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new RequestError(422, 'The rendered video could not be read.');
   }
 }
 
 // Best-effort probe of the first audio stream's codec. Returns the codec name,
-// or an empty string when the source has no audio. Exported for tests: the
-// promisified execFile here is what keeps this from hitting the Node quirk where
-// a bare await on execFile resolves to the ChildProcess instead of {stdout}.
-export async function probeAudioCodec(file) {
-  const {stdout} = await execFileAsync('ffprobe', [
+// or an empty string when the source has no audio. The probe is a cancellable
+// subprocess with a deadline; it never uses a bare execFile.
+export async function probeAudioCodec(file, options = {}) {
+  const stdout = await runProcess('ffprobe', [
     '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name',
     '-of', 'default=noprint_wrappers=1:nokey=1', file,
-  ]);
+  ], probeOptions(file, options));
   return stdout.trim();
 }
 
-// A fresh master must be a real 1920x1080 video before it replaces the render.
-export async function assertIs1080Master(file) {
-  const {stdout} = await execFileAsync('ffprobe', [
-    '-v', 'error', '-show_entries', 'stream=codec_name,codec_type,width,height', '-of', 'json', file,
-  ]);
-  const video = JSON.parse(stdout).streams.find((stream) => stream.codec_type === 'video');
-  if (!video || video.width !== 1920 || video.height !== 1080) {
+// A fresh master must match the render contract before it replaces clip.mp4.
+// Missing counts and rational rates are read explicitly; dimensions alone are
+// not treated as proof.
+export async function assertIs1080Master(file, expected = {}, options = {}) {
+  options.signal?.throwIfAborted();
+  const parsed = await readProbe(file, [
+    '-count_frames', '-show_entries',
+    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
+    '-of', 'json',
+  ], {signal: options.signal, timeoutMs: options.timeoutMs ?? masterTimeoutMs});
+  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+  const video = streams.find((stream) => stream.codec_type === 'video');
+  const audio = streams.find((stream) => stream.codec_type === 'audio');
+  if (!video || video.codec_name !== 'h264' || !Number.isFinite(Number(video.width)) || !Number.isFinite(Number(video.height))) {
+    throw new RequestError(422, 'The upscaled video has no decodable H.264 stream.');
+  }
+  if (Number(video.width) !== 1920 || Number(video.height) !== 1080) {
     throw new RequestError(422, 'The upscaled video is not 1920x1080.');
+  }
+  if (video.pix_fmt !== 'yuv420p' || video.color_range !== 'tv') {
+    throw new RequestError(422, 'The upscaled video is not limited-range yuv420p.');
+  }
+  const sar = video.sample_aspect_ratio;
+  if (sar != null && sar !== 'N/A' && sar !== '1:1' && sar !== '1/1') {
+    throw new RequestError(422, 'The upscaled video does not have square pixels.');
+  }
+  if (!String(parsed.format?.format_name ?? '').split(',').includes('mp4')) {
+    throw new RequestError(422, 'The upscaled video is not an MP4.');
+  }
+  const fps = parseRate(video.avg_frame_rate) ?? parseRate(video.r_frame_rate);
+  if (expected.fps != null && (fps == null || Math.abs(fps - expected.fps) > 0.02)) {
+    throw new RequestError(422, 'The upscaled video has the wrong frame rate.');
+  }
+  if (expected.frames != null) {
+    const frames = Number(video.nb_read_frames);
+    if (!Number.isInteger(frames) || Math.abs(frames - expected.frames) > frameCountSlack) {
+      throw new RequestError(422, 'The upscaled video has the wrong frame count.');
+    }
+  }
+  const videoDuration = Number(video.duration ?? parsed.format?.duration);
+  if (expected.duration != null && (!Number.isFinite(videoDuration) || Math.abs(videoDuration - expected.duration) > durationSlackSeconds)) {
+    throw new RequestError(422, 'The upscaled video has the wrong duration.');
+  }
+  if (expected.audio === true) {
+    if (!audio || audio.codec_name !== 'aac') throw new RequestError(422, 'The upscaled video is missing AAC audio.');
+    const audioDuration = Number(audio.duration);
+    if (Number.isFinite(audioDuration) && Number.isFinite(videoDuration)) {
+      if (audioDuration + durationSlackSeconds < videoDuration) throw new RequestError(422, 'The upscaled audio is shorter than the video.');
+      if (audioDuration > videoDuration + aacPaddingSeconds) throw new RequestError(422, 'The upscaled audio is out of sync.');
+    }
+  } else if (expected.audio === false && audio) {
+    throw new RequestError(422, 'The upscaled video has unexpected audio.');
+  }
+}
+
+// The render happens at the project's native resolution so fonts and type stay
+// sharp at the target size. The deliverable is a 1920x1080 master: scale up with
+// Lanczos, keep the aspect ratio and pad to black when the project is not 16:9,
+// then re-encode at a high-quality CRF so the extra resolution is not degraded.
+// Full-range sources are converted into limited-range yuv420p; limited-range
+// sources are not shifted again. AAC is copied when the render already has it.
+// The temporary master is validated, then renamed over clip.mp4. The previous
+// file is not unlinked first, so a failed rename keeps it.
+async function upscaleClip(input, workspace, signal, job, hooks = {}) {
+  const output = join(workspace, `master-${randomUUID()}.mp4`);
+  const stage = hooks.onStage ?? (async () => {});
+  const run = hooks.runProcess ?? runProcess;
+  const context = {input, output, signal, job};
+  try {
+    await stage('probe-audio', context);
+    signal.throwIfAborted();
+    const audioCodec = await probeAudioCodec(input, {signal, timeoutMs: hooks.probeTimeoutMs ?? probeTimeoutMs});
+    const audioArgs = audioCodec === 'aac'
+      ? ['-c:a', 'copy']
+      : audioCodec
+        ? ['-c:a', 'aac', '-b:a', '256k', '-ac', '2', '-ar', '48000']
+        : [];
+    await stage('probe-video', context);
+    signal.throwIfAborted();
+    const source = await readProbe(input, [
+      '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt,color_range', '-of', 'json',
+    ], {signal, timeoutMs: hooks.probeTimeoutMs ?? probeTimeoutMs});
+    const sourceVideo = source.streams?.find((stream) => stream.pix_fmt || stream.color_range) ?? {};
+    const fullRange = ['yuvj420p', 'yuvj422p', 'yuvj444p'].includes(sourceVideo.pix_fmt) || sourceVideo.color_range === 'pc';
+    await stage('upscale', context);
+    signal.throwIfAborted();
+    await run('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
+      '-protocol_whitelist', 'file',
+      '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
+      '-vf', `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv,format=yuv420p,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black`,
+      '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+      ...audioArgs,
+      '-movflags', '+faststart', output,
+    ], {workspace, signal, timeoutMs: masterTimeoutMs});
+    await stage('validate', context);
+    signal.throwIfAborted();
+    await assertIs1080Master(output, {
+      fps: FPS,
+      frames: job?.expectedFrames,
+      duration: job?.expectedFrames != null ? job.expectedFrames / FPS : undefined,
+      audio: Boolean(audioCodec),
+    }, {signal, timeoutMs: hooks.validateTimeoutMs ?? masterTimeoutMs});
+    await stage('before-publish', context);
+    signal.throwIfAborted();
+    if (job && !claimPublication(job)) {
+      const reason = signal.reason ?? new Error('Render was cancelled');
+      throw reason;
+    }
+    await stage('committed', context);
+    // Same-directory rename replaces clip.mp4 atomically on Linux. Do this only
+    // after the publication claim, and never unlink the previous file first.
+    await rename(output, input);
+  } catch (error) {
+    await rm(output, {force: true}).catch((cleanupError) => {
+      console.error('Studio master cleanup failed:', cleanupError);
+    });
+    if (signal.aborted || error?.name === 'AbortError' || error?.code === 'ENOENT') throw error;
+    if (error?.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video upscaling timed out.');
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(422, 'Could not upscale the rendered video.');
   }
 }
 
@@ -320,7 +439,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   bindHost = process.env.STUDIO_BIND ?? host, lanHost = process.env.STUDIO_LAN_HOST,
   tailHost = process.env.STUDIO_TAILSCALE_HOST, render = runRenderer,
   staticRoot = dist, dev = false, outputTtlMs = Number(process.env.STUDIO_RENDER_TTL_MS ?? jobOutputTtlMs),
-  trackStorageBytes = maxTrackStorageBytes} = {}) {
+  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}} = {}) {
   if (!Number.isSafeInteger(trackStorageBytes) || trackStorageBytes <= 0 || trackStorageBytes > maxTrackStorageBytes) {
     throw Error('trackStorageBytes must be a positive integer within the track storage limit.');
   }
@@ -437,6 +556,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         clipUrls.push([id, await prepare('video', file, normalizeVideo, {endFrame, budget})]);
       }
       const range = project.renderRange;
+      job.expectedFrames = range ? range.endFrame - range.startFrame : project.durationInFrames;
       await render({inputProps: {project, audioSrc, videoSrc,
         ...(project.videoTrack === undefined ? {} : {videoSources: Object.fromEntries(clipUrls)})}, gpu,
         ...(range ? {frameRange: [range.startFrame, range.endFrame - 1]} : {}),
@@ -444,7 +564,10 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         signal: job.controller.signal, report});
       // The render is at the project's native resolution; scale it up to the
       // 1920x1080 deliverable before the transient files are cleaned up.
-      await upscaleClip(job.outputLocation, job.dir, job.controller.signal);
+      await upscaleClip(job.outputLocation, job.dir, job.controller.signal, job, masterHooks);
+      if (!job.publishing || job.controller.signal.aborted) {
+        throw job.controller.signal.reason ?? new Error('Render was cancelled before publication');
+      }
       // Normalized media, the bundle and the worker job file are transient: only
       // the MP4 survives, and only until it is downloaded or the TTL expires.
       // Cleanup is best-effort: a failed `rm` must never fail an already
@@ -463,7 +586,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();
     } catch (error) {
-      const cancelled = job.controller.signal.aborted;
+      const cancelled = job.controller.signal.aborted && !job.publishing;
       job.status = cancelled ? 'cancelled' : 'failed';
       job.phase = job.status;
       job.finishedAtMs = Date.now();
@@ -523,7 +646,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     if (!sameOriginRequest(req)) return res.status(403).json({error: 'Open Studio locally to cancel a render.'});
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
-    if (job.status !== 'running') return res.status(409).json({error: 'That render already finished.'});
+    if (job.publishing || job.status !== 'running') return res.status(409).json({error: 'That render already finished.'});
     job.controller.abort();
     res.json({id: job.id, status: 'cancelling'});
   });
@@ -661,20 +784,25 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   }
 }
 
-function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput}) {
+function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
     const child = spawn(command, args, {
       detached,
       env: {...process.env, TMPDIR: workspace, TEMP: workspace, TMP: workspace},
-      stdio: ['ignore', onProgressLine || writeOutput ? 'pipe' : 'ignore', 'pipe'],
+      stdio: ['ignore', onProgressLine || writeOutput || captureStdout ? 'pipe' : 'ignore', 'pipe'],
     });
     let stderr = '';
+    let stdout = '';
     let stdoutTail = '';
     let failure;
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8192); });
+    if (captureStdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+    }
     if (onProgressLine) {
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
@@ -711,7 +839,7 @@ function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       if (failure) reject(failure);
-      else if (code === 0) resolve();
+      else if (code === 0) resolve(stdout);
       else reject(new Error(`Studio subprocess failed (${code}): ${stderr.trim()}`));
     });
   });
