@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
-import {access, chmod, readdir, rm, stat, writeFile} from 'node:fs/promises';
+import {access, chmod, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {request} from 'node:http';
-import {networkInterfaces} from 'node:os';
+import {networkInterfaces, tmpdir} from 'node:os';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
+import {mediaEndSeconds, probeAudioCodec, assertIs1080Master} from '../server.mjs';
 
 const project = {
   width: 720,
@@ -15,9 +17,24 @@ const project = {
   durationInFrames: 30,
   cues: [{text: 'Hello', start: 0, words: [{text: 'Hello', start: 0}]}],
 };
-const mp4 = Buffer.from('fake renderer output');
-const render = ({outputLocation}) => writeFile(outputLocation, mp4);
 const exec = promisify(execFile);
+// A minimal valid 16:9 H.264 MP4 used as the mock renderer's output so the
+// server's post-render 1080p upscale runs exactly like it does for a real render.
+let mockMp4;
+async function makeMockMp4() {
+  if (!mockMp4) {
+    const tmp = join(tmpdir(), `studio-mock-${randomUUID()}.mp4`);
+    await exec('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
+      '-t', '0.1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      '-f', 'mp4', tmp,
+    ]);
+    mockMp4 = await readFile(tmp);
+    await rm(tmp, {force: true});
+  }
+  return mockMp4;
+}
+const render = async ({outputLocation}) => writeFile(outputLocation, await makeMockMp4());
 
 async function studio(t, options = {}) {
   const {startStudioServer} = await import('../server.mjs');
@@ -72,6 +89,27 @@ async function exportMp4(base, body = form(), headers) {
   return {jobId, job, bytes: Buffer.from(await file.arrayBuffer())};
 }
 
+// Write the rendered bytes to a temp file and probe its streams so the tests
+// can verify the 1920x1080 master the server produces after the render.
+async function probeVideo(bytes) {
+  const tmp = join(tmpdir(), `studio-probe-${randomUUID()}.mp4`);
+  await writeFile(tmp, bytes);
+  try {
+    const {stdout} = await exec('ffprobe', ['-v', 'error', '-show_entries',
+      'stream=codec_name,width,height', '-of', 'json', tmp]);
+    return JSON.parse(stdout).streams;
+  } finally {
+    await rm(tmp, {force: true});
+  }
+}
+
+async function assertIs1080(bytes) {
+  const streams = await probeVideo(bytes);
+  assert.equal(streams[0].codec_name, 'h264');
+  assert.equal(streams[0].width, 1920);
+  assert.equal(streams[0].height, 1080);
+}
+
 test('serves Vite source and HMR on the Studio port without bypassing the render API or LAN boundary', async (t) => {
   const base=await studio(t,{dev:true});
   const page=await fetch(`${base}/`);
@@ -83,7 +121,7 @@ test('serves Vite source and HMR on the Studio port without bypassing the render
   const source=await fetch(`${base}/server.mjs`);
   assert.equal(source.status,403);
   await source.arrayBuffer();
-  assert.deepEqual((await exportMp4(base,form(),{Origin:base})).bytes,mp4);
+  await assertIs1080((await exportMp4(base,form(),{Origin:base})).bytes);
   const status=await new Promise((resolve,reject)=>{
     const req=request(`${base}/__studio_hmr`,{headers:{Connection:'Upgrade',Upgrade:'websocket',Origin:'http://example.org','Sec-WebSocket-Protocol':'vite-hmr'}},res=>{
       res.resume();resolve(res.statusCode);
@@ -107,7 +145,7 @@ test('exports MP4 from a validated multipart project with no media', async (t) =
   assert.equal(job.status, 'done');
   assert.equal(job.progress, 1);
   assert.match(file.headers.get('content-type'), /^video\/mp4\b/);
-  assert.deepEqual(Buffer.from(await file.arrayBuffer()), mp4);
+  await assertIs1080(Buffer.from(await file.arrayBuffer()));
   assert.deepEqual(props, {project, audioSrc: null, videoSrc: null});
 });
 
@@ -300,7 +338,7 @@ test('accepts silent MP4, MOV and WebM uploads as video-only projects', async (t
         await render(job);
       }});
       const {bytes} = await exportMp4(base, form({...project, cues: []}, undefined, new Blob([stdout])));
-      assert.deepEqual(bytes, mp4, container);
+      await assertIs1080(bytes);
     });
   }
 });
@@ -602,7 +640,7 @@ test('a second render is rejected while the first project is still uploading', a
   assert.equal(firstResponse.statusCode, 202, 'The upload that claimed the slot must still get its job');
   const {jobId} = JSON.parse(await new Response(firstResponse).text());
   const {file} = await downloadJob(base, jobId);
-  assert.deepEqual(Buffer.from(await file.arrayBuffer()), mp4);
+  await assertIs1080(Buffer.from(await file.arrayBuffer()));
 });
 
 test('a render keeps running after the client that started it goes away', async (t) => {
@@ -622,7 +660,7 @@ test('a render keeps running after the client that started it goes away', async 
   assert.equal(still.status, 'running', 'A reload or closed tab must not abandon a running render');
   release.resolve();
   const {file} = await downloadJob(base, jobId);
-  assert.deepEqual(Buffer.from(await file.arrayBuffer()), mp4);
+  await assertIs1080(Buffer.from(await file.arrayBuffer()));
   await waitForRemoval(workspace);
 });
 
@@ -664,7 +702,7 @@ test('serves the video only after the job is done, and only once', async (t) => 
   release.resolve();
   const {file} = await downloadJob(base, jobId);
   assert.equal(file.status, 200);
-  assert.deepEqual(Buffer.from(await file.arrayBuffer()), mp4);
+  await assertIs1080(Buffer.from(await file.arrayBuffer()));
   const again = await fetch(`${base}/api/render/jobs/${jobId}/file`);
   assert.equal(again.status, 404, 'A downloaded video must not stay on the server');
   await again.json();
@@ -725,4 +763,48 @@ test('refuses to cancel an unknown, finished, or cross-origin job', async (t) =>
   const foreign = await post(base, form(), {Origin: 'https://example.org'});
   assert.equal(foreign.status, 403);
   await foreign.json();
+});
+
+// Regression: mediaEndSeconds must stay synchronous. Wrapping it in `async`
+// makes it return a Promise; normalizeAudio/normalizeVideo pass that value into
+// the ffmpeg timeout (30_000 + 250 * seconds), which becomes NaN and Node treats
+// it as 1ms, so the subprocess is killed instantly and the job fails with
+// "Audio/Video preparation timed out".
+test('mediaEndSeconds returns a finite number so the ffmpeg timeout is not NaN', () => {
+  assert.equal(typeof mediaEndSeconds({durationInFrames: 30}), 'number', 'must be a number, not a Promise');
+  assert.ok(Number.isFinite(mediaEndSeconds({durationInFrames: 30})));
+  assert.equal(mediaEndSeconds({durationInFrames: 30}), 1);
+  assert.equal(mediaEndSeconds({durationInFrames: 30, renderRange: {startFrame: 959, endFrame: 960}}), 32);
+});
+
+// Regression: probeAudioCodec and assertIs1080Master must use the promisified
+// execFile. In this Node build a bare `await execFile(...)` resolves to the
+// ChildProcess instead of {stdout}, so `stdout.trim()` throws
+// "stdout.trim is not a function" and every render job fails in the upscale step.
+test('upscale probes read a resolved {stdout} so ffprobe output parses (execFile regression)', async (t) => {
+  const noAudio = join(tmpdir(), `studio-audio-probe-${randomUUID()}.mp4`);
+  const withAudio = join(tmpdir(), `studio-audio-probe-${randomUUID()}.mp4`);
+  const ten80 = join(tmpdir(), `studio-audio-probe-${randomUUID()}.mp4`);
+  const small = join(tmpdir(), `studio-audio-probe-${randomUUID()}.mp4`);
+  try {
+    await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
+      '-t', '0.1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'mp4', noAudio]);
+    await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '-t', '0.1',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-f', 'mp4', withAudio]);
+    await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
+      '-t', '0.1', '-vf', 'scale=1920:1080', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'mp4', ten80]);
+    await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
+      '-t', '0.1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'mp4', small]);
+
+    // probeAudioCodec must return the codec name (a string), not a stream.
+    assert.equal(await probeAudioCodec(noAudio), '', 'a video with no audio reports an empty codec');
+    assert.equal(await probeAudioCodec(withAudio), 'aac', 'an AAC audio stream reports "aac"');
+
+    // assertIs1080Master must pass for 1920x1080 and reject otherwise.
+    await assertIs1080Master(ten80);
+    await assert.rejects(() => assertIs1080Master(small), /not 1920x1080/);
+  } finally {
+    for (const file of [noAudio, withAudio, ten80, small]) await rm(file, {force: true});
+  }
 });

@@ -1,10 +1,10 @@
-export type Preset = 'classic'|'aurora'|'whisper'|'web-match';
-export type Font = 'serif'|'sans'|'mono';
+export type Preset = 'classic'|'aurora'|'whisper'|'web-match'|'indie-rnb'|'hk97';
+export type Font = 'serif'|'sans'|'mono'|'cormorant'|'times';
 export type TextMotionId = 'enter'|'wipe'|'ink'|'drift';
 export type MotionId = TextMotionId|'flow';
 export type MotionSettings = Partial<Record<MotionId,boolean>>;
 export type LineMotionSettings = Partial<Record<TextMotionId,boolean>>;
-export type Effect = {preset:Preset;font:Font;size:number;color:string;accent:string;entry:number;stagger:number;motion?:MotionSettings};
+export type Effect = {preset:Preset;font:Font;size:number;color:string;accent:string;entry:number;stagger:number;exit?:number;fade?:boolean;position?:'center'|'bottom';letterSpacing?:number;motion?:MotionSettings};
 export type SectionKind = 'intro'|'verse'|'pre-chorus'|'chorus'|'bridge'|'outro';
 export type SongSection = {start:number;kind:SectionKind};
 export const PRESETS:Readonly<Record<Preset,Readonly<Effect>>>;

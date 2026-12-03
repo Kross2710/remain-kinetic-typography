@@ -1,17 +1,22 @@
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createWriteStream} from 'node:fs';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {BlockList, Server as NetServer} from 'node:net';
 import {networkInterfaces, tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import express from 'express';
 import {FPS, MAX_SECONDS, clipCues, validateProject} from './project.mjs';
 import {videoTrackFrames} from './video-track.mjs';
+// promisify(execFile) is required because in this Node build the callback-based
+// execFile does not return a promise when called without a callback — it returns
+// the ChildProcess, so awaiting it would resolve to a stream, not {stdout}.
+const execFileAsync = promisify(execFile);
 
 const host = '127.0.0.1';
 const serverFile = fileURLToPath(import.meta.url);
@@ -189,7 +194,73 @@ async function normalizeAudio(audio, project, workspace, signal) {
   return target;
 }
 
-function mediaEndSeconds(project) {
+// The render happens at the project's native resolution so fonts and type stay
+// sharp at the target size. The deliverable is a 1920x1080 master: scale up with
+// Lanczos, keep the aspect ratio and pad to black when the project is not 16:9,
+// then re-encode at a high-quality CRF so the extra resolution is not degraded.
+// The audio stream is copied when it is already MP4-compatible AAC to avoid a
+// lossy second encode; otherwise it is re-encoded to AAC 256k. It runs after the
+// render reaches 100%, so it does not get its own phase slice; the bar simply
+// holds until the master is ready.
+async function upscaleClip(input, workspace, signal) {
+  const output = join(workspace, 'clip-1080.mp4');
+  try {
+    const audioArgs = (await probeAudioCodec(input)) === 'aac'
+      ? ['-c:a', 'copy']
+      : ['-c:a', 'aac', '-b:a', '256k', '-ac', '2', '-ar', '48000'];
+    await runProcess('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
+      '-protocol_whitelist', 'file',
+      '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
+      '-vf', "scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black",
+      '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      ...audioArgs,
+      '-movflags', '+faststart', output,
+    ], {workspace, signal, timeoutMs: 4 * 60_000});
+    // The master only becomes the deliverable once we know it is a valid
+    // 1920x1080 video; never replace the render with a corrupt or short master.
+    await assertIs1080Master(output);
+    // Replace the native-resolution render with the 1080p master; only the
+    // renamed clip.mp4 survives the cleanup loop that follows.
+    await rm(input, {force: true});
+    await rename(output, input);
+  } catch (error) {
+    // Remove the partial master so a failed or cancelled upscale leaves no
+    // orphaned file; the rest of the workspace is removed by the job cleanup.
+    await rm(output, {force: true});
+    if (signal.aborted || error.code === 'ENOENT') throw error;
+    if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video upscaling timed out.');
+    throw new RequestError(422, 'Could not upscale the rendered video.');
+  }
+}
+
+// Best-effort probe of the first audio stream's codec. Returns the codec name,
+// or an empty string when the source has no audio. Exported for tests: the
+// promisified execFile here is what keeps this from hitting the Node quirk where
+// a bare await on execFile resolves to the ChildProcess instead of {stdout}.
+export async function probeAudioCodec(file) {
+  const {stdout} = await execFileAsync('ffprobe', [
+    '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name',
+    '-of', 'default=noprint_wrappers=1:nokey=1', file,
+  ]);
+  return stdout.trim();
+}
+
+// A fresh master must be a real 1920x1080 video before it replaces the render.
+export async function assertIs1080Master(file) {
+  const {stdout} = await execFileAsync('ffprobe', [
+    '-v', 'error', '-show_entries', 'stream=codec_name,codec_type,width,height', '-of', 'json', file,
+  ]);
+  const video = JSON.parse(stdout).streams.find((stream) => stream.codec_type === 'video');
+  if (!video || video.width !== 1920 || video.height !== 1080) {
+    throw new RequestError(422, 'The upscaled video is not 1920x1080.');
+  }
+}
+
+// Returns a finite number of seconds; must stay synchronous. Callers use the
+// value in a timeout calculation, so returning a Promise here would turn the
+// timeout into NaN and kill the subprocess immediately.
+export function mediaEndSeconds(project) {
   // Keep the source start at zero; Remotion renders against the original timeline.
   return (project.renderRange?.endFrame ?? project.durationInFrames) / FPS;
 }
@@ -371,6 +442,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         ...(range ? {frameRange: [range.startFrame, range.endFrame - 1]} : {}),
         outputLocation: job.outputLocation, workspace: job.dir,
         signal: job.controller.signal, report});
+      // The render is at the project's native resolution; scale it up to the
+      // 1920x1080 deliverable before the transient files are cleaned up.
+      await upscaleClip(job.outputLocation, job.dir, job.controller.signal);
       // Normalized media, the bundle and the worker job file are transient: only
       // the MP4 survives, and only until it is downloaded or the TTL expires.
       // Cleanup is best-effort: a failed `rm` must never fail an already

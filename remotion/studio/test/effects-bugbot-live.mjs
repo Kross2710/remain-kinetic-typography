@@ -91,10 +91,15 @@ try{
     await writeFile(mp4,Buffer.from(await video.arrayBuffer()));
     const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,width,height,nb_frames','-of','json',mp4],{encoding:'utf8'}));
     const {codec_name,width,height,nb_frames}=probe.streams[0];
-    assert.deepEqual({codec_name,width,height,nb_frames},{codec_name:'h264',width:720,height:1280,nb_frames:'2'});
-    const rgb=file=>execFileSync('ffmpeg',['-v','error','-i',file,'-frames:v','1','-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-'],{maxBuffer:4*1024*1024});
-    const a=rgb(mp4),b=rgb(preview);
-    assert.equal(a.length,720*1280*3);
+    assert.deepEqual({codec_name,width,height,nb_frames},{codec_name:'h264',width:1920,height:1080,nb_frames:'2'});
+    // Bring the native-resolution preview to the 1920x1080 master size with the
+    // exact same filter the export uses, so the pixel comparison is apples-to-apples.
+    const upscaleTo1080=(path,target)=>execFileSync('ffmpeg',['-v','error','-y','-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black','-frames:v','1','-threads:v','1',target],{maxBuffer:16*1024*1024});
+    const preview1080=join(out,`${label}-preview-1080.png`);
+    upscaleTo1080(preview,preview1080);
+    const rgb=file=>execFileSync('ffmpeg',['-v','error','-i',file,'-frames:v','1','-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-'],{maxBuffer:16*1024*1024});
+    const a=rgb(mp4),b=rgb(preview1080);
+    assert.equal(a.length,1920*1080*3);
     assert.equal(b.length,a.length);
     let error=0;
     for(let i=0;i<a.length;i++)error+=(a[i]-b[i])**2;

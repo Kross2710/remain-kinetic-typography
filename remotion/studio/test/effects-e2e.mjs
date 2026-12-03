@@ -111,12 +111,12 @@ try {
     assert.deepEqual(probe.streams.map(({codec_name,nb_frames})=>({codec_name,nb_frames})),[{codec_name:'h264',nb_frames:'120'}]);
     const crop=(t,region)=>execFileSync('ffmpeg',['-v','error','-ss',t,'-i',mp4,'-vf',`crop=${region},format=rgb24`,'-frames:v','1','-f','rawvideo','-']);
     // Sample the same point in the top rail before and after the boundary.
-    const cool=crop('0.3','2:2:100:0');
-    const warm=crop('1.3','2:2:100:0');
+    const cool=crop('0.3','2:2:740:0');
+    const warm=crop('1.3','2:2:740:0');
     assert.ok(cool[2]>cool[0] && warm[0]>warm[2],`Expected cooler Verse and warmer Chorus rail: ${[...cool.subarray(0,3)]} -> ${[...warm.subarray(0,3)]}`);
-    const label=crop('1.3','240:32:20:12');
+    const label=crop('1.3','210:32:670:8');
     assert.ok(label.some((r,i)=>i%3===0 && r>140 && label[i+1]>140 && label[i+2]>140),'Expected section label pixels in the exported header');
-    const preChorusLabel=crop('3.7','240:32:20:12');
+    const preChorusLabel=crop('3.7','210:32:670:8');
     assert.notDeepEqual(preChorusLabel,label,'Expected the Pre-Chorus label to replace Chorus in the MP4');
     assert.ok(preChorusLabel.some((r,i)=>i%3===0 && r>140 && preChorusLabel[i+1]>140 && preChorusLabel[i+2]>140),'Expected visible Pre-Chorus label pixels');
   }

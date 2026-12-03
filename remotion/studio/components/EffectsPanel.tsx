@@ -36,7 +36,7 @@ export function EffectsPanel(p:Props) {
     </select></label>
     {webMatch?<p className="hint">Dùng font, màu và chuyển động từ bản web. Bỏ qua kiểu riêng từng dòng, không xoá thiết lập đã lưu.</p>:<>
     <div className="grid min-w-0 grid-cols-2 gap-2">
-      <label className="grid min-w-0 gap-1">Font chữ<select value={effect.font} onChange={e=>field('font',e.target.value as Effect['font'])}><option value="serif">Serif</option><option value="sans">Sans-serif</option><option value="mono">Monospace</option></select></label>
+      <label className="grid min-w-0 gap-1">Font chữ<select value={effect.font} onChange={e=>field('font',e.target.value as Effect['font'])}><option value="serif">Serif</option><option value="sans">Sans-serif</option><option value="mono">Monospace</option><option value="cormorant">Cormorant Garamond Italic</option><option value="times">Times New Roman</option></select></label>
       <label className="grid min-w-0 gap-1">Cỡ chữ ({Math.round(effect.size*100)}%)<input type="range" min="50" max="150" step="5" value={Math.round(effect.size*100)} onChange={e=>field('size',Number(e.target.value)/100)}/></label>
       <label className="grid gap-1">Màu chữ<Input className="min-h-9 p-1" type="color" value={effect.color} onChange={e=>field('color',e.target.value)}/></label>
       <label className="grid gap-1">Màu nhấn<Input className="min-h-9 p-1" type="color" value={effect.accent} onChange={e=>field('accent',e.target.value)}/></label>
