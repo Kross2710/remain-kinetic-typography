@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
-import {access, chmod, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
+import {access, chmod, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {request} from 'node:http';
 import {networkInterfaces, tmpdir} from 'node:os';
@@ -371,7 +371,7 @@ test('bounds aggregate track preparation by the furthest source frame per media 
   assert.equal(refused.status, 400, 'Two individually valid sources exceed the aggregate by one frame');
   assert.match((await refused.json()).error, /preparation limit/i);
   const accepted = await exportMp4(base, trackForm([a, sourceClip('clip-reuse', 'source-a', end), b], media));
-  assert.deepEqual(accepted.bytes, mp4, 'Reusing Source A at the exact aggregate limit must not charge it twice');
+  await assertIs1080(accepted.bytes); // Reusing Source A at the exact aggregate limit must not charge it twice
 });
 
 test('keeps variable source presentation timestamps in the normalized track MP4', async (t) => {
@@ -387,7 +387,7 @@ test('keeps variable source presentation timestamps in the normalized track MP4'
     await render(job);
   }});
   const body = trackForm([sourceClip('clip-a', 'source-a', 15)], new Blob([source]));
-  assert.deepEqual((await exportMp4(base, body)).bytes, mp4);
+  await assertIs1080((await exportMp4(base, body)).bytes);
 });
 
 test('stops track preparation before the renderer when distinct normalized sources exceed one byte budget', async (t) => {
@@ -415,7 +415,7 @@ test('stops track preparation before the renderer when distinct normalized sourc
   assert.match(failed.error, /prepared video clips exceed.*storage limit/i);
   assert.equal(renders, 0);
   assert.equal((await fetch(`${base}/api/render/jobs/${id}/file`)).status, 409);
-  assert.deepEqual((await exportMp4(base, trackForm([a, reuse], media))).bytes, mp4);
+  await assertIs1080((await exportMp4(base, trackForm([a, reuse], media))).bytes);
   assert.equal(renders, 1, 'Reuse one normalized source, and release the job slot after exceeding the cap');
 });
 
@@ -729,11 +729,14 @@ test('a failed post-render cleanup cannot fail a successful render or delete its
   const base = await studio(t, {render: async (job) => {
     workspace = job.workspace;
     await render(job); // writes clip.mp4
-    // Simulate transient render artifacts (normalized media, bundle, job file),
-    // then make the workspace read-only so the cleanup's `rm` fails with EACCES.
+    // Simulate transient render artifacts (normalized media, bundle, job file).
     await writeFile(join(workspace, 'normalized-audio.wav'), Buffer.from('transient'));
     await writeFile(join(workspace, 'bundle.js'), Buffer.from('transient'));
-    await chmod(workspace, 0o555);
+    // A read-only directory with contents makes the cleanup's `rm` fail with
+    // EACCES, without making the workspace read-only (which the 1080p upscale needs).
+    await mkdir(join(workspace, 'cache'));
+    await writeFile(join(workspace, 'cache', 'stale'), Buffer.from('transient'));
+    await chmod(join(workspace, 'cache'), 0o555);
   }});
   const jobId = await startJob(base);
   const job = await waitForStatus(base, jobId, 'done');
@@ -741,10 +744,10 @@ test('a failed post-render cleanup cannot fail a successful render or delete its
   assert.equal(job.error, undefined);
   const entries = await readdir(workspace);
   assert.ok(entries.includes('clip.mp4'), 'The produced MP4 must not be deleted by a failed cleanup');
-  assert.equal((await stat(join(workspace, 'clip.mp4'))).size, mp4.length);
-  // The server could not remove the read-only workspace; clean it up ourselves.
+  await assertIs1080(await readFile(join(workspace, 'clip.mp4')));
+  // The server could not remove the read-only cache dir; clean it up ourselves.
   t.after(async () => {
-    try { await chmod(workspace, 0o755); } catch { /* already gone */ }
+    try { await chmod(join(workspace, 'cache'), 0o755); } catch { /* already gone */ }
     await rm(workspace, {recursive: true, force: true});
   });
 });
