@@ -65,7 +65,7 @@ async function probeMedia(kind:MediaKind,file:File):Promise<LocalMedia> {
 }
 type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaSeconds:number|null};
 type RenderJobResponse={id:string;status:string;phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null;error?:string};
-const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
+const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
 const etaText=(seconds:number)=>seconds<60?`còn ~${seconds} giây`:`còn ~${Math.floor(seconds/60)} phút ${seconds%60} giây`;
 const renderStatus=(job:RenderJob)=>[PHASE_LABEL[job.phase] ?? 'Đang render…',`${Math.round(job.progress*100)}%`,job.totalFrames?`${job.renderedFrames}/${job.totalFrames} khung`:null,job.etaSeconds!==null?etaText(job.etaSeconds):null].filter(Boolean).join(' · ');
 

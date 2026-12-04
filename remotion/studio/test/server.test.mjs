@@ -456,7 +456,7 @@ test('reports render progress while a render is running', async (t) => {
   job.report({phase: 'bundle', progress: 0.5});
   job.report({phase: 'render', progress: 0.4, renderedFrames: 12, totalFrames: 30, etaMs: 6000});
   const running = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
-  assert.deepEqual(running, {id: jobId, status: 'running', phase: 'render', progress: 0.55,
+  assert.deepEqual(running, {id: jobId, status: 'running', phase: 'render', progress: 0.49,
     renderedFrames: 12, totalFrames: 30, etaMs: 6000, elapsedMs: running.elapsedMs});
   assert.ok(running.elapsedMs >= 0);
   assert.equal(JSON.stringify(running).includes(job.workspace), false,
@@ -466,7 +466,10 @@ test('reports render progress while a render is running', async (t) => {
   await busy.json();
   job.report({phase: 'muxing', progress: 1});
   const finishing = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
-  assert.equal(finishing.progress, 1, 'The last stage must close the bar at 100%');
+  assert.equal(finishing.progress, 0.85, 'Render ends at 85%; the master pipeline closes the bar');
+  job.report({phase: 'publish', progress: 1});
+  const published = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(published.progress, 1, 'The last stage must close the bar at 100%');
   midRender.resolve();
   const {file} = await downloadJob(base, jobId);
   assert.equal(file.status, 200);
