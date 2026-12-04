@@ -7,7 +7,7 @@ import {firstWhisperFrame as firstFrame} from '../whisper.mjs';
 const HISTORY=8;
 export type TimedFlowRow={index:number;startFrame:number;endFrame:number;offsetFrames:number};
 
-export function SharedLyricFlow({cues,line,frame,fps,height,timedRows,cinematicLines,draw}:{cues:Cue[];line:number;frame:number;fps:number;height:number;timedRows?:TimedFlowRow[];cinematicLines:ReadonlySet<number>;draw:(index:number,time:number,past:boolean)=>ReactNode}){
+export function SharedLyricFlow({cues,line,frame,fps,height,timedRows,cinematicLines,draw}:{cues:Cue[];line:number;frame:number;fps:number;height:number;timedRows?:TimedFlowRow[];cinematicLines:ReadonlySet<number>;draw:(index:number,time:number,past:boolean,visible:boolean)=>ReactNode}){
   const rows=useMemo(()=>{
     if(timedRows){
       const active=timedRows.findIndex(row=>row.index===line);
@@ -58,7 +58,7 @@ export function SharedLyricFlow({cues,line,frame,fps,height,timedRows,cinematicL
         return <div key={cues[index].start} data-flow-past={past||undefined} aria-hidden={past||undefined}
           style={{display:'grid',placeItems:'center',opacity:pose?.opacity,filter:pose?.blur?`blur(${pose.blur}px)`:undefined,
             transform:pose?`translateY(${pose.lift}px) scale(${pose.zoom})`:undefined}}>
-          {draw(index,past?lastTime:(frame-offsetFrames)/fps,past)}
+          {draw(index,past?lastTime:(frame-offsetFrames)/fps,past,pose?.opacity!==0)}
         </div>;
       })}
     </div>
