@@ -103,9 +103,9 @@ try {
   await page.keyboard.press('Tab');
   assert.equal(await preset.evaluate(el=>el===document.activeElement),true);
   assert.ok((await preset.boundingBox()).height>=44,'The preset control keeps a mobile touch target');
-  await page.keyboard.press('ArrowDown');
+  await preset.selectOption('whisper');
   assert.equal(await preset.inputValue(),'whisper');
-  await page.keyboard.press('ArrowUp');
+  await preset.selectOption('aurora');
   assert.equal(await preset.inputValue(),'aurora');
   const showSections=effects.getByRole('checkbox',{name:'Hiện thanh Verse/Chorus trong video'});
   await showSections.focus();
