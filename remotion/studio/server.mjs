@@ -664,6 +664,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.status = 'done';
       job.phase = 'done';
       job.progress = 1;
+      job.renderedFrames = job.expectedFrames;
+      job.totalFrames = job.expectedFrames;
+      job.etaMs = null;
       job.finishedAtMs = Date.now();
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();

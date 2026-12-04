@@ -192,6 +192,9 @@ test('a successful job publishes a downloadable validated master', async (t) => 
   const jobId = await startJob(base, form(project(30)));
   const job = await waitForStatus(base, jobId, 'done');
   assert.equal(job.progress, 1);
+  assert.equal(job.renderedFrames, 30, 'a completed job restores the final rendered frame count');
+  assert.equal(job.totalFrames, 30, 'a completed job restores the final total frame count');
+  assert.equal(job.etaMs, null, 'a completed job has no remaining ETA');
   const file = await fetch(`${base}/api/render/jobs/${jobId}/file`);
   assert.equal(file.status, 200, 'the published master must be downloadable');
   assert.match(file.headers.get('content-type'), /^video\/mp4\b/);
