@@ -29,9 +29,12 @@ const parseBody = express.raw({type: () => true, limit: maxBodyBytes, inflate: f
 // too, so every progress line carries this marker.
 const progressPrefix = '#remain-progress#';
 // One bar for the whole job: each stage owns a slice, so the bar never walks
-// backwards when a stage restarts its own 0-100 scale.
-const phaseFloor = {upload: 0, prepare: 5, bundle: 5, render: 25, encoding: 25, muxing: 25, done: 100};
-const phaseSpan = {prepare: 0, bundle: 20, render: 75, encoding: 75, muxing: 75};
+// backwards when a stage restarts its own 0-100 scale. The render owns 25-85%;
+// the 1080p master pipeline owns the rest, and 100% is reserved for a
+// validated, published file — the bar never reads complete while the master is
+// still being encoded, checked or published.
+const phaseFloor = {upload: 0, prepare: 5, bundle: 5, render: 25, encoding: 25, muxing: 25, upscale: 85, validate: 95, publish: 99, done: 100};
+const phaseSpan = {prepare: 0, bundle: 20, render: 60, encoding: 60, muxing: 60, upscale: 10, validate: 4, publish: 1};
 // A finished MP4 waits in the job directory until it is downloaded, or this long
 // passes. The host keeps /tmp on tmpfs, so an abandoned video must not linger.
 const jobOutputTtlMs = 30 * 60_000;
@@ -42,10 +45,19 @@ const jobRecordGraceMs = 60_000;
 // still reading the body. This placeholder is what a second tab sees.
 const acceptingUpload = 'accepting-upload';
 // Probes and the final master check must stop when the job is cancelled, and
-// must not wait forever when ffprobe stalls. Long jobs still get the same cap
-// as the upscale itself.
+// must not wait forever when ffprobe stalls.
 const probeTimeoutMs = 15_000;
-const masterTimeoutMs = 4 * 60_000;
+// The upscale is a full 1080p re-encode, so a fixed four-minute deadline
+// rejects healthy long exports (a two-hour project is 216,000 frames and would
+// need 900 fps to fit). The deadline scales with the frame count under the same
+// 12-hour cap as the render; a subprocess that makes no progress at all is cut
+// earlier by the stall detector.
+export const upscaleTimeMs = (frames) => Math.min(12 * 60 * 60_000, 4 * 60_000 + 10_000 * frames / FPS);
+export const validateTimeMs = (frames) => Math.min(12 * 60 * 60_000, 1 * 60_000 + 30_000 * frames / FPS);
+// A subprocess that has reported progress and then goes silent for this long
+// is stalled, not slow. FFmpeg reports at most every second, so this is an
+// order of magnitude past the normal cadence.
+const upscaleStallMs = 60 * 1000;
 const frameCountSlack = 1;
 const durationSlackSeconds = 2 / FPS;
 const aacPaddingSeconds = 0.08;
@@ -260,7 +272,7 @@ export async function assertIs1080Master(file, expected = {}, options = {}) {
     '-count_frames', '-show_entries',
     'stream=codec_name,codec_type,width,height,pix_fmt,color_range,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
     '-of', 'json',
-  ], {signal: options.signal, timeoutMs: options.timeoutMs ?? masterTimeoutMs});
+  ], {signal: options.signal, timeoutMs: options.timeoutMs ?? validateTimeMs(expected.frames ?? 0)});
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
   const video = streams.find((stream) => stream.codec_type === 'video');
   const audio = streams.find((stream) => stream.codec_type === 'audio');
@@ -318,6 +330,8 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
   const output = join(workspace, `master-${randomUUID()}.mp4`);
   const stage = hooks.onStage ?? (async () => {});
   const run = hooks.runProcess ?? runProcess;
+  const report = hooks.report ?? (() => {});
+  const totalFrames = job?.expectedFrames ?? null;
   const context = {input, output, signal, job};
   try {
     await stage('probe-audio', context);
@@ -335,8 +349,36 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
     ], {signal, timeoutMs: hooks.probeTimeoutMs ?? probeTimeoutMs});
     const sourceVideo = source.streams?.find((stream) => stream.pix_fmt || stream.color_range) ?? {};
     const fullRange = ['yuvj420p', 'yuvj422p', 'yuvj444p'].includes(sourceVideo.pix_fmt) || sourceVideo.color_range === 'pc';
+    // FFmpeg's machine-readable progress (-progress pipe:1) reports one
+    // `frame=N` line roughly every second, so the bar tracks the encode and the
+    // ETA comes from the observed throughput instead of staying at zero.
+    let lastFrame = -1;
+    let lastFrameAt = -1;
+    report({phase: 'upscale', progress: 0, renderedFrames: 0, totalFrames, etaMs: null});
     await stage('upscale', context);
     signal.throwIfAborted();
+    const onStdoutLine = (line) => {
+      const match = /^frame=\s*(\d+)$/.exec(line.trim());
+      if (!match || totalFrames == null) return;
+      const frame = Number(match[1]);
+      if (frame <= lastFrame) return;
+      const frameAt = Date.now();
+      // Throughput from the delta between two progress lines: the frame counter
+      // already includes frames encoded before the first line was printed.
+      const fps = lastFrameAt >= 0 && frameAt > lastFrameAt
+        ? (frame - lastFrame) / (frameAt - lastFrameAt) * 1000 : 0;
+      lastFrame = frame;
+      lastFrameAt = frameAt;
+      const shownFrame = Math.min(frame, totalFrames);
+      const remaining = Math.max(0, totalFrames - frame);
+      report({
+        phase: 'upscale',
+        progress: shownFrame / totalFrames,
+        renderedFrames: shownFrame,
+        totalFrames,
+        etaMs: remaining > 0 && fps > 0 ? Math.round((remaining / fps) * 1000) : null,
+      });
+    };
     await run('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file',
@@ -346,7 +388,12 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
       ...audioArgs,
       '-movflags', '+faststart', output,
-    ], {workspace, signal, timeoutMs: masterTimeoutMs});
+      '-progress', 'pipe:1',
+    ], {workspace, signal, timeoutMs: hooks.upscaleTimeoutMs ?? upscaleTimeMs(totalFrames ?? 0),
+      onStdoutLine, stallMs: hooks.stallMs ?? upscaleStallMs, lastProgressAt: () => lastFrameAt});
+    // Validation has no meaningful per-frame progress, so the bar holds at the
+    // start of its slice while it runs; the phase name carries the status.
+    report({phase: 'validate', progress: 0, renderedFrames: null, totalFrames: null, etaMs: null});
     await stage('validate', context);
     signal.throwIfAborted();
     await assertIs1080Master(output, {
@@ -354,13 +401,14 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       frames: job?.expectedFrames,
       duration: job?.expectedFrames != null ? job.expectedFrames / FPS : undefined,
       audio: Boolean(audioCodec),
-    }, {signal, timeoutMs: hooks.validateTimeoutMs ?? masterTimeoutMs});
+    }, {signal, timeoutMs: hooks.validateTimeoutMs ?? validateTimeMs(totalFrames ?? 0)});
     await stage('before-publish', context);
     signal.throwIfAborted();
     if (job && !claimPublication(job)) {
       const reason = signal.reason ?? new Error('Render was cancelled');
       throw reason;
     }
+    report({phase: 'publish', progress: 0, renderedFrames: null, totalFrames: null, etaMs: null});
     await stage('committed', context);
     // Same-directory rename replaces clip.mp4 atomically on Linux. Do this only
     // after the publication claim, and never unlink the previous file first.
@@ -535,8 +583,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const report = (update) => {
       if (job.status !== 'running') return;
       const ratio = Math.min(1, Math.max(0, update.progress ?? job.progress));
+      const nextProgress = ((phaseFloor[update.phase] ?? 0) + (phaseSpan[update.phase] ?? 0) * ratio) / 100;
       Object.assign(job, update, {
-        progress: ((phaseFloor[update.phase] ?? 0) + (phaseSpan[update.phase] ?? 0) * ratio) / 100,
+        progress: Math.max(job.progress, nextProgress),
       });
     };
     try {
@@ -564,7 +613,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         signal: job.controller.signal, report});
       // The render is at the project's native resolution; scale it up to the
       // 1920x1080 deliverable before the transient files are cleaned up.
-      await upscaleClip(job.outputLocation, job.dir, job.controller.signal, job, masterHooks);
+      await upscaleClip(job.outputLocation, job.dir, job.controller.signal, job, {...masterHooks, report});
       if (!job.publishing || job.controller.signal.aborted) {
         throw job.controller.signal.reason ?? new Error('Render was cancelled before publication');
       }
@@ -784,14 +833,14 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   }
 }
 
-function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false}) {
+export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false, onStdoutLine, stallMs, lastProgressAt}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
     const child = spawn(command, args, {
       detached,
       env: {...process.env, TMPDIR: workspace, TEMP: workspace, TMP: workspace},
-      stdio: ['ignore', onProgressLine || writeOutput || captureStdout ? 'pipe' : 'ignore', 'pipe'],
+      stdio: ['ignore', onProgressLine || writeOutput || captureStdout || onStdoutLine ? 'pipe' : 'ignore', 'pipe'],
     });
     let stderr = '';
     let stdout = '';
@@ -803,25 +852,28 @@ function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => { stdout += chunk; });
     }
-    if (onProgressLine) {
+    if (onProgressLine || onStdoutLine) {
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
         stdoutTail = (stdoutTail + chunk).slice(-16_384);
         const lines = stdoutTail.split('\n');
         stdoutTail = lines.pop() ?? '';
         for (const line of lines) {
-          if (!line.startsWith(progressPrefix)) continue;
-          try {
-            onProgressLine(JSON.parse(line.slice(progressPrefix.length)));
-          } catch {
-            // A malformed progress line must not fail an otherwise healthy render.
+          if (onProgressLine && line.startsWith(progressPrefix)) {
+            try {
+              onProgressLine(JSON.parse(line.slice(progressPrefix.length)));
+            } catch {
+              // A malformed progress line must not fail an otherwise healthy render.
+            }
           }
+          if (onStdoutLine) onStdoutLine(line);
         }
       });
     }
     const stop = (error) => {
       if (failure) return;
       failure = error;
+      if (stallTimer) clearInterval(stallTimer);
       try {
         if (child.pid && detached) process.kill(-child.pid, 'SIGKILL');
         else child.kill('SIGKILL');
@@ -831,12 +883,26 @@ function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine
     };
     const abort = () => stop(signal.reason);
     const timer = setTimeout(() => stop(Object.assign(new Error('Studio subprocess timed out'), {code: 'JOB_TIMEOUT'})), timeoutMs);
+    // Progress-based stall detection: once a subprocess has reported progress,
+    // silence for longer than stallMs means it is stuck rather than slow. The
+    // deadline above still applies to processes that never report anything.
+    let stallTimer;
+    if (stallMs != null && lastProgressAt) {
+      stallTimer = setInterval(() => {
+        const at = lastProgressAt();
+        if (at >= 0 && Date.now() - at >= stallMs) {
+          stop(Object.assign(new Error('Studio subprocess stalled'), {code: 'JOB_TIMEOUT'}));
+        }
+      }, 1000);
+      stallTimer.unref?.();
+    }
     signal.addEventListener('abort', abort, {once: true});
     child.once('error', (error) => { failure ??= error; });
     const output = writeOutput?.(child.stdout).catch(stop);
     child.once('close', async (code) => {
       await output;
       clearTimeout(timer);
+      if (stallTimer) clearInterval(stallTimer);
       signal.removeEventListener('abort', abort);
       if (failure) reject(failure);
       else if (code === 0) resolve(stdout);
