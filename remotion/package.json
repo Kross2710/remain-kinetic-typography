@@ -25,6 +25,7 @@
     "studio:dev": "node studio/server.mjs --dev"
   },
   "dependencies": {
+    "@radix-ui/react-checkbox": "1.4.1",
     "@radix-ui/react-slot": "1.5.0",
     "@radix-ui/react-tabs": "1.2.1",
     "@remotion/bundler": "4.0.484",
@@ -37,6 +38,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "express": "5.3.0",
+    "lucide-react": "1.85.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "remotion": "4.0.484",

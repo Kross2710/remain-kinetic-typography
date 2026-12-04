@@ -99,6 +99,21 @@ try {
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'aurora');
   await page.setViewportSize({width:320,height:840});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  await scope.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await preset.evaluate(el=>el===document.activeElement),true);
+  assert.ok((await preset.boundingBox()).height>=44,'The preset control keeps a mobile touch target');
+  await preset.selectOption('whisper');
+  assert.equal(await preset.inputValue(),'whisper');
+  await preset.selectOption('aurora');
+  assert.equal(await preset.inputValue(),'aurora');
+  const showSections=effects.getByRole('checkbox',{name:'Hiện thanh Verse/Chorus trong video'});
+  await showSections.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await showSections.isChecked(),false);
+  await overlay.waitFor({state:'detached'});
+  await page.keyboard.press('Space');
+  assert.equal(await showSections.isChecked(),true);
   if (!process.env.STUDIO_PREVIEW_ONLY) {
     await page.getByLabel('Phạm vi xuất').selectOption('range');
     await page.getByLabel('Bắt đầu (giây)').fill('4.5');
