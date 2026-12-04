@@ -115,11 +115,13 @@ try {
   await page.keyboard.press('Space');
   assert.equal(await showSections.isChecked(),true);
   if (!process.env.STUDIO_PREVIEW_ONLY) {
-    await page.getByLabel('Phạm vi xuất').selectOption('range');
+    await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+    await exportDialog.getByLabel('Phạm vi xuất').selectOption('range');
     await page.getByLabel('Bắt đầu (giây)').fill('4.5');
     await page.getByLabel('Kết thúc (giây)').fill('8.5');
     const exported=page.waitForEvent('download',{timeout:90000});
-    await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    await exportDialog.getByRole('button',{name:'Xuất MP4',exact:true}).click();
     const mp4=process.env.STUDIO_EFFECTS_MP4 ?? join(scratch,'chorus.mp4');
     await (await exported).saveAs(mp4);
     const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=codec_name,nb_frames','-of','json',mp4],{encoding:'utf8'}));
