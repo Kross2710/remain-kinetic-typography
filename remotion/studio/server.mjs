@@ -513,7 +513,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   bindHost = process.env.STUDIO_BIND ?? host, lanHost = process.env.STUDIO_LAN_HOST,
   tailHost = process.env.STUDIO_TAILSCALE_HOST, render = runRenderer,
   staticRoot = dist, dev = false, outputTtlMs = Number(process.env.STUDIO_RENDER_TTL_MS ?? jobOutputTtlMs),
-  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}} = {}) {
+  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}, cleanupJob = null} = {}) {
   if (!Number.isSafeInteger(trackStorageBytes) || trackStorageBytes <= 0 || trackStorageBytes > maxTrackStorageBytes) {
     throw Error('trackStorageBytes must be a positive integer within the track storage limit.');
   }
@@ -585,7 +585,10 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   };
   const removeJobFiles = async (job) => {
     try {
-      await rm(job.dir, {recursive: true, force: true});
+      // `cleanupJob` replaces the workspace cleanup entirely; tests use it as a
+      // deterministic barrier or to inject a cleanup failure.
+      if (cleanupJob) await cleanupJob(job);
+      else await rm(job.dir, {recursive: true, force: true});
     } catch (error) {
       console.error('Studio render cleanup failed:', error);
     }
@@ -679,6 +682,10 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     } catch (error) {
       const cancelled = job.controller.signal.aborted && !job.publishing;
       if (!cancelled && !(error instanceof RequestError)) console.error('Studio render failed:', error);
+      // The outcome is decided now; close cancellation acceptance before
+      // awaiting cleanup so a late cancel can't flip the job to `cancelled`
+      // or keep the slot busy while the result is already settled.
+      job.finalizing = true;
       await removeJobFiles(job);
       job.status = cancelled ? 'cancelled' : 'failed';
       job.phase = job.status;
@@ -766,7 +773,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     if (!sameOriginRequest(req)) return res.status(403).json({error: 'Open Studio locally to cancel a render.'});
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
-    if (job.publishing || job.status !== 'running') return res.status(409).json({error: 'That render already finished.'});
+    if (job.publishing || job.status !== 'running' || job.finalizing) return res.status(409).json({error: 'That render already finished.'});
     job.controller.abort();
     res.json({id: job.id, status: 'cancelling'});
   });
@@ -806,7 +813,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const job = {id: randomUUID(), status: 'running', phase: 'upload', progress: 0,
       renderedFrames: 0, totalFrames: null, etaMs: null, createdAtMs: Date.now(),
       finishedAtMs: null, error: null, dir, outputLocation: join(dir, 'clip.mp4'),
-      controller: new AbortController(), timer: null};
+      controller: new AbortController(), timer: null, finalizing: false};
     jobs.set(job.id, job);
     // The placeholder becomes the real job before any other request can race for it.
     running = job.id;

@@ -272,6 +272,88 @@ test('an invalid master is rejected and the native bytes are still intact at val
   await rm(dir, {recursive: true, force: true});
 });
 
+test('rejects cancellation while failure cleanup is still running', async (t) => {
+  const cleanup = Promise.withResolvers();
+  const cleanupStarted = Promise.withResolvers();
+  const base = await studio(t, {
+    render: async (job) => { throw new Error('Synthetic render failure'); },
+    cleanupJob: async (job) => {
+      cleanupStarted.resolve();
+      await cleanup.promise;
+      await rm(job.dir, {recursive: true, force: true}).catch(() => {});
+    },
+  });
+  const jobId = await startJob(base);
+  // The job has failed and is inside its failure cleanup; the outcome is
+  // decided, so cancellation must already be closed.
+  await cleanupStarted.promise;
+  const cancelResponse = await cancel(base, jobId);
+  assert.equal(cancelResponse.status, 409, 'cancellation is rejected after the outcome is decided');
+  await cancelResponse.json();
+  cleanup.resolve();
+  const job = await waitFor(base, jobId, 'failed');
+  assert.match(job.error, /Could not render the video/i);
+  assert.ok(await waitForSlot(base), 'the render slot is released after the terminal state');
+});
+
+test('accepts cancellation before the failure outcome is decided', async (t) => {
+  const released = Promise.withResolvers();
+  const base = await studio(t, {
+    render: async (job) => {
+      await released.promise;
+      job.signal.throwIfAborted();
+    },
+  });
+  const jobId = await startJob(base);
+  const cancelResponse = await cancel(base, jobId);
+  assert.equal(cancelResponse.status, 200, 'cancellation is still open before the outcome is decided');
+  assert.deepEqual(await cancelResponse.json(), {id: jobId, status: 'cancelling'});
+  released.resolve();
+  const job = await waitFor(base, jobId, 'cancelled');
+  assert.equal(job.error, undefined, 'a cancellation is not an error');
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409,
+    'no successful master is published for a cancelled job');
+  assert.ok(await waitForSlot(base));
+});
+
+test('reuses the render slot immediately once the terminal status is observable', async (t) => {
+  const cleanup = Promise.withResolvers();
+  const base = await studio(t, {
+    render: async (job) => { throw new Error('Synthetic render failure'); },
+    cleanupJob: async (job) => {
+      await cleanup.promise;
+      await rm(job.dir, {recursive: true, force: true}).catch(() => {});
+    },
+  });
+  const jobId = await startJob(base);
+  cleanup.resolve();
+  await waitFor(base, jobId, 'failed');
+  // No polling or waiting here: the slot must already be free, so a fresh
+  // render is accepted on the first attempt.
+  await startJob(base);
+});
+
+test('a cleanup failure does not leak the render slot or change the outcome', async (t) => {
+  let workspace;
+  const base = await studio(t, {
+    render: async (job) => {
+      workspace = job.workspace;
+      throw new Error('Synthetic render failure');
+    },
+    cleanupJob: async () => { throw new Error('Simulated cleanup failure'); },
+  });
+  const jobId = await startJob(base);
+  const job = await waitFor(base, jobId, 'failed');
+  assert.match(job.error, /Could not render the video/i);
+  assert.ok(await waitForSlot(base), 'the render slot is released even though cleanup failed');
+  // The failed cleanup leaves the workspace on disk; the next server start
+  // sweeps remain-render-* directories, but the test cleans it up directly.
+  t.after(async () => {
+    if (!workspace) return;
+    await rm(workspace, {recursive: true, force: true}).catch(() => {});
+  });
+});
+
 test('cleanup failure while cancelling still ends cancelled and releases the slot', async (t) => {
   let workspace;
   let locked = false;
