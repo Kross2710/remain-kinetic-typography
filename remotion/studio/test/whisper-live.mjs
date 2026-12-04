@@ -42,10 +42,12 @@ try {
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   await page.addStyleTag({content:'.stage.stage { width:720px !important; max-width:none !important; height:1280px !important; max-height:none !important; margin:0 !important; border:0 !important; border-radius:0 !important; }'});
   const active=page.locator('[data-lyric-preset]');
+  let loads=0;
   const load=async (p)=>{
+    const name=`fixture-${++loads}.json`;
     await tab('Project');
-    await page.locator('#project-file').setInputFiles({name:'fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});
-    await page.getByText('Đã nạp fixture.json',{exact:false}).waitFor();
+    await page.locator('#project-file').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});
+    await page.getByText(`Đã nạp ${name}`,{exact:false}).waitFor();
   };
   const seek=async frame=>{
     await slider.fill(String(frame));

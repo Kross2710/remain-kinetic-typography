@@ -114,6 +114,17 @@ export function timelineLength(audioSeconds, videoSeconds) {
   return Math.floor((Math.max(audioSeconds ?? 0, videoSeconds ?? 0) || DEMO_SECONDS) * FPS + 1e-6);
 }
 
+/**
+ * Derive legacy timeline length without shrinking below a retained attachment
+ * when another source requires relinking.
+ */
+export function legacyTimelineLength({audioSeconds = null, videoSeconds = null, missingMedia = false, storedLength = null}) {
+  const hasAttached = audioSeconds != null || videoSeconds != null;
+  const attached = hasAttached ? timelineLength(audioSeconds, videoSeconds) : 0;
+  if (missingMedia && storedLength != null) return Math.max(storedLength, attached);
+  return timelineLength(audioSeconds, videoSeconds);
+}
+
 function validateRange(range, length) {
   if (!range || !Number.isInteger(range.startFrame) || !Number.isInteger(range.endFrame) || range.startFrame < 0 || range.endFrame > length || range.startFrame >= range.endFrame) {
     throw Error('Mốc bắt đầu phải trước mốc kết thúc và cả hai phải nằm trong timeline.');

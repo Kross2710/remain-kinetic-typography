@@ -78,7 +78,7 @@ try {
   assert.deepEqual(streams.map(s=>s.codec_name),['h264','aac']);
   assert.equal(Number(streams[0].nb_frames),85);
   assert.ok(Math.abs(Number(streams[0].duration)-85/30)<.001);
-  const rgb=ff(['-i',mp4,'-vf','crop=2:2:360:640,scale=1:1,format=rgb24','-an','-f','rawvideo','-']);
+  const rgb=ff(['-i',mp4,'-vf','crop=2:2:960:540,scale=1:1,format=rgb24','-an','-f','rawvideo','-']);
   const colors=Array.from({length:85},(_,i)=>[...rgb.subarray(i*3,i*3+3)].map(x=>Number(x>190)));
   assert.deepEqual(colors,[...Array(30).fill([0,1,0]),...Array(25).fill([1,0,0]),...Array(30).fill([0,0,1])]);
   const pcm=ff(['-i',mp4,'-vn','-ac','1','-ar','48000','-f','s16le','-']);

@@ -60,13 +60,13 @@ try {
   await page.locator('#audio-file').setInputFiles(shorter);
   await page.locator('.filename').getByText('short-track.mp3',{exact:true}).waitFor();
   assert.equal(await page.locator('#cue-picker option').count(),3);
-  assert.equal(await page.locator('.track button').count(),1);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(),1);
   await openTab('Canh từ');
   await page.getByRole('button',{name:'hai 0.70s'}).waitFor();
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
   await page.locator('.filename').getByText('own-audio.mp3',{exact:true}).waitFor();
-  assert.equal(await page.locator('.track button').count(),3);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(),3);
   await openTab('Canh từ');
   await page.getByRole('button',{name:'hai 0.70s'}).waitFor();
   // The next word was estimated at 10.33s; marking the first at 12s should still work.
@@ -138,7 +138,7 @@ try {
 
   // Timeline zoom: the cue blocks are placed by time * pxPerSec, so the scale
   // has to show up in their measured width, and Fit must find the original.
-  const cueBlock = page.locator('.track button').first();
+  const cueBlock = page.locator('.lyric-track button[data-cue-index]').first();
   const fitted = (await cueBlock.boundingBox()).width;
   await page.getByRole('button', {name: 'Phóng to timeline'}).click();
   assert.ok((await cueBlock.boundingBox()).width > fitted * 1.3, 'Zooming in must widen the cue blocks');
@@ -159,11 +159,11 @@ try {
   await openTab('Lời');
   await lyrics.fill('[00:00.00]Một dòng mới');
   await page.getByRole('button', {name: 'Áp dụng lời'}).click();
-  assert.equal(await page.locator('.track button').count(), 1);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(), 1);
   await openTab('Project');
   await page.locator('#project-file').setInputFiles(savedPath);
   await page.getByText('Đã nạp project.json').waitFor({timeout: 5000});
-  assert.equal(await page.locator('.track button').count(), 3);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(), 3);
   await openTab('Canh từ');
   await page.getByRole('button', {name: 'hai 0.70s'}).waitFor({timeout: 3000});
   await openTab('Lời');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
-import {access, chmod, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {request} from 'node:http';
 import {networkInterfaces, tmpdir} from 'node:os';
@@ -202,7 +202,10 @@ test('scoped listeners preserve local, LAN and Tailscale addresses without a wil
     .find(entry=>entry.family==='IPv4' && !entry.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(entry.address))?.address;
   const tailHost = ifaces.tailscale0?.find(entry=>entry.family==='IPv4')?.address;
   if (!lanHost && !tailHost) return t.skip('No scoped IPv4 interface present');
-  const base = await studio(t,{bindHost:'interfaces',lanHost,tailHost});
+  const staticRoot = await mkdtemp(join(tmpdir(), 'remain-static-'));
+  t.after(() => rm(staticRoot, {recursive: true, force: true}));
+  await writeFile(join(staticRoot, 'index.html'), '<!doctype html><title>Remain Studio</title>');
+  const base = await studio(t,{bindHost:'interfaces',lanHost,tailHost,staticRoot});
   const port = new URL(base).port;
   for (const address of [lanHost,tailHost].filter(Boolean)) {
     const url = `http://${address}:${port}`;
@@ -801,7 +804,7 @@ test('upscale probes read a resolved {stdout} so ffprobe output parses (execFile
       '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-f', 'mp4', withAudio]);
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
       '-frames:v', '3', '-vf', 'scale=1920:1080:flags=lanczos:in_range=tv:out_range=tv,format=yuv420p',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-f', 'mp4', ten80]);
+      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-f', 'mp4', ten80]);
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30',
       '-t', '0.1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'mp4', small]);
 

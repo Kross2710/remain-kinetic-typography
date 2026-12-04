@@ -40,9 +40,9 @@ async function download(base, id, target) {
 function checkFrames(output, expected) {
   const {streams} = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', output]));
   const video = streams.find(stream => stream.codec_type === 'video');
-  assert.deepEqual([video.codec_name, video.width, video.height, Number(video.nb_frames)], ['h264', 1280, 720, expected.length]);
+  assert.deepEqual([video.codec_name, video.width, video.height, Number(video.nb_frames)], ['h264', 1920, 1080, expected.length]);
   assert.equal(streams.find(stream => stream.codec_type === 'audio')?.codec_name, 'aac');
-  const rgb = ffmpeg('-i', output, '-vf', 'crop=2:2:400:320,scale=1:1,format=rgb24', '-an', '-f', 'rawvideo', '-');
+  const rgb = ffmpeg('-i', output, '-vf', 'crop=2:2:600:480,scale=1:1,format=rgb24', '-an', '-f', 'rawvideo', '-');
   const colors = {red: [1, 0, 0], blue: [0, 0, 1], yellow: [1, 1, 0]};
   assert.equal(rgb.length, expected.length * 3);
   for (const [i, color] of expected.entries()) {

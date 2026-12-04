@@ -23,10 +23,12 @@ try{
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
+  let loads=0;
   const load=async p=>{
+    const name=`bugbot-${++loads}.json`;
     await page.getByRole('tab',{name:'Project',exact:true}).click();
-    await page.locator('#project-file').setInputFiles({name:'bugbot.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});
-    await page.getByText('Đã nạp bugbot.json',{exact:false}).waitFor();
+    await page.locator('#project-file').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});
+    await page.getByText(`Đã nạp ${name}`,{exact:false}).waitFor();
   };
   const seek=async frame=>{
     await slider.fill(String(frame));

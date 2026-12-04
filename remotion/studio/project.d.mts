@@ -19,6 +19,7 @@ export const DEMO_SECONDS:number;
 export const MAX_AUDIO_BYTES:number;
 export const MAX_VIDEO_BYTES:number;
 export function timelineLength(audioSeconds:number|null,videoSeconds:number|null):number;
+export function legacyTimelineLength(options:{audioSeconds?:number|null; videoSeconds?:number|null; missingMedia?:boolean; storedLength?:number|null}):number;
 export function rangeFromSeconds(start:string,end:string,length:number):RenderRange;
 export function importLyrics(source:string,duration:number,limit?:number):Cue[];
 export function clipCues(cues:Cue[],duration:number):Cue[];

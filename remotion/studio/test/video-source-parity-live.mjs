@@ -34,7 +34,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#timeline')?.max === '0' &&
     [...document.querySelectorAll('.stage video')].some(video => video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 1 / 30) < 0.001));
   const screenshot = await page.locator('.stage > div').screenshot();
-  const sample = 'scale=160:90,format=rgb24,crop=1:1:40:20';
+  const sample = 'format=rgb24,scale=160:90,crop=1:1:40:20';
   const preview = [...ffmpeg(['-f', 'image2pipe', '-i', '-', '-vf', sample, '-f', 'rawvideo', '-'], screenshot)];
   assert.equal(preview.length, 3);
   assert.ok(preview.every(channel => Math.abs(channel - 16) <= 2), `Preview must show source frame 0: ${preview}`);

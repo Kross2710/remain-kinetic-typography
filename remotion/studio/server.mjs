@@ -341,7 +341,7 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file',
       '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf', `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv,format=yuv420p,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black`,
+      '-vf', `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv:out_color_matrix=bt709,format=yuv420p,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`,
       '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
       '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
       ...audioArgs,

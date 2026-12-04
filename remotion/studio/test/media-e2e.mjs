@@ -117,7 +117,7 @@ try {
     const part=await save('part.mp4');
     const rangeStreams=meta(part);
     assert.equal(rangeStreams.find(stream=>stream.codec_type==='video').nb_frames,'60');
-    const pixel=execFileSync('ffmpeg',['-v','error','-ss','0.5','-i',part,'-vf','crop=2:2:10:10,scale=1:1,format=rgb24','-frames:v','1','-f','rawvideo','-']);
+    const pixel=execFileSync('ffmpeg',['-v','error','-ss','0.5','-i',part,'-vf','crop=2:2:960:320,scale=1:1,format=rgb24','-frames:v','1','-f','rawvideo','-']);
     assert.ok(pixel[2]>pixel[0]+90,`First exported scene should be blue, got RGB ${[...pixel]}`);
     const vol=execFileSync('ffmpeg',['-v','error','-i',part,'-f','s16le','-ac','1','-ar','8000','-']);
     assert.ok(vol.some(x=>x!==0),'Video soundtrack should be preserved');

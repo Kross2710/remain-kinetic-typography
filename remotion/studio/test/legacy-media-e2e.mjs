@@ -25,6 +25,10 @@ const cases=[
   {name:'mismatched audio filename',media:{audio:'P12-tone.wav'},keep:['video'],storedFrames:450,frames:450},
   {name:'mismatched video filename',media:{video:'other-video.mp4'},keep:['audio'],storedFrames:450,frames:450},
   {name:'mismatched both filenames',media:{audio:'other-tone.wav',video:'other-video.mp4'},keep:[],storedFrames:450,frames:450},
+  // Issue #24 regression: short stored timeline (90f) with longer retained attachment (360f / 270f).
+  {name:'mismatched audio with short stored timeline',media:{audio:'missing.wav'},keep:['video'],storedFrames:90,frames:360,verifyRelink:'audio'},
+  {name:'mismatched video with short stored timeline',media:{video:'missing.mp4'},keep:['audio'],storedFrames:90,frames:270},
+  {name:'mismatched both with short stored timeline',media:{audio:'missing.wav',video:'missing.mp4'},keep:[],storedFrames:90,frames:90},
   {name:'invalid audio with null video is atomic',media:{audio:123,video:null},invalid:true},
   {name:'invalid video with null audio is atomic',media:{audio:null,video:[]},invalid:true},
   {name:'null media container is rejected',media:null,invalid:true},
@@ -160,6 +164,17 @@ await test('legacy JSON preserves intentional media semantics in both preview en
           assert.deepEqual(persisted.media,expectedMedia);
           assert.equal(persisted.durationInFrames,frames);
           assert.equal(persisted.cues[0].text,'Keep both','Invalid load must not replace project contents');
+          if(scenario.verifyRelink==='audio') {
+            await load(persisted,'reloaded-short.json');
+            await page.getByText('Đã nạp reloaded-short.json',{exact:false}).waitFor();
+            assert.equal(Number(await slider.getAttribute('max')),359,'Reloading saved short-mismatch JSON preserves retained video length');
+            assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true,'Missing audio still blocks export after reload');
+            await tab('Media');
+            await page.locator('#audio-file').setInputFiles({name:scenario.media.audio,mimeType:'audio/wav',buffer:await readFile(join(out,names.audio))});
+            await page.getByText('Đã nạp nhạc.',{exact:true}).waitFor();
+            assert.equal(Number(await slider.getAttribute('max')),359);
+            assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),false,'Exact-name relink restores export readiness');
+          }
           evidence.revocations=await page.evaluate(()=>window.p12Revocations);
           assert.deepEqual(evidence.revocations.filter(entry=>entry.inUse),[],'Never revoke a media URL still used by either preview document');
           assert.deepEqual(errors,[]);

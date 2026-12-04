@@ -71,9 +71,11 @@ try {
   const psnrRun = spawnSync('ffmpeg', [
     '-hide_banner', '-i', join(scratch, 'cpu.mp4'), '-i', join(scratch, 'gpu.mp4'), '-lavfi', 'psnr', '-f', 'null', '-',
   ], {encoding: 'utf8'});
-  const psnr = /average:([0-9.]+)/.exec(`${psnrRun.stdout}${psnrRun.stderr}`)?.[1];
+  assert.equal(psnrRun.status, 0, psnrRun.stderr);
+  const psnr = /average:(inf|[0-9.]+)/i.exec(`${psnrRun.stdout}${psnrRun.stderr}`)?.[1];
   console.log(`psnr=${psnr} dB`);
-  assert.ok(Number(psnr) > 30, `the iGPU render is not the same picture: psnr=${psnr}`);
+  const score = psnr?.toLowerCase() === 'inf' ? Infinity : Number(psnr);
+  assert.ok(score > 30, `the iGPU render is not the same picture: psnr=${psnr}`);
   console.log('GPU render check passed');
 } finally {
   server.close();

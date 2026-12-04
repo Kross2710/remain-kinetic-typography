@@ -55,7 +55,7 @@ async function checkExport(){
     assert.equal(download.status,200);
     await writeFile(output,Buffer.from(await download.arrayBuffer()));
     const video=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_streams','-of','json',output])).streams[0];
-    assert.deepEqual([video.codec_name,video.width,video.height,Number(video.nb_frames)],['h264',1280,720,endFrame-startFrame]);
+    assert.deepEqual([video.codec_name,video.width,video.height,Number(video.nb_frames)],['h264',1920,1080,endFrame-startFrame]);
 
     const width=160,height=90,stride=width*height;
     const pixels=ff('-i',output,'-vf',`scale=${width}:${height},format=gray`,'-an','-f','rawvideo','-');

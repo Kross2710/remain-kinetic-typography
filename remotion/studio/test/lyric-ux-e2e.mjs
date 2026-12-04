@@ -74,7 +74,7 @@ try {
   const exported=page.waitForEvent('download',{timeout:90000});
   await button('Xuất MP4').click();
   const mp4=await (await exported).path();
-  const rgb=execFileSync('ffmpeg',['-v','error','-i',mp4,'-vf','scale=180:320,format=rgb24','-an','-f','rawvideo','-']);
+  const rgb=execFileSync('ffmpeg',['-v','error','-i',mp4,'-vf','crop=608:1080:656:0,scale=180:320,format=rgb24','-an','-f','rawvideo','-']);
   const stride=180*320*3;
   assert.equal(rgb.length,stride*2);
   const bright=frame=>{let count=0;for(let i=frame*stride;i<(frame+1)*stride;i+=3) if(rgb[i]>145&&rgb[i+1]>120&&rgb[i+2]>95)count++;return count;};

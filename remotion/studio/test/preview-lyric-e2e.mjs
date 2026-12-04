@@ -27,7 +27,15 @@ try {
   page.setDefaultTimeout(5000);
   await page.goto(`http://127.0.0.1:${http.address().port}/fixture`);
   await page.waitForFunction(()=>typeof window.show==='function' && Array.isArray(window.log));
-  const show=(project,frame,editor,overlay)=>page.evaluate(args=>window.show(...args),[project,frame,editor,overlay]);
+  const show=async (project,frame,editor,overlay)=>{
+    await page.evaluate(args=>window.show(...args),[project,frame,editor,overlay]);
+    await page.waitForFunction(()=>{
+      const target=document.querySelector('[data-lyric-preset],iframe[data-web-match]');
+      if(!target)return true;
+      const box=target.getBoundingClientRect();
+      return box.width>0 && box.width<=640.5 && box.height<=360.5;
+    });
+  };
   const logs=()=>page.evaluate(()=>window.log);
   const base={width:1280,height:720,durationInFrames:120};
   const lyric=(text,start,extra={})=>({text,start,words:[{text,start}],...extra});
@@ -70,10 +78,16 @@ try {
     assert.equal(await pickedWord.count(),1,'active block is found on the projected clock');
     assert.equal(await pickedWord.innerText(),'First','word reveal stays on the source clock after moving a block');
     await page.evaluate(()=>window.seek(60));
-    assert.equal(await page.locator('[data-lyric-preset],[data-outgoing-lyric]').count(),0,'exclusive end leaves an empty interval');
+    assert.equal(await page.locator('[data-lyric-preset],[data-outgoing-lyric],[data-flow-past],[data-whisper-past]').count(),0,'exclusive end leaves an empty interval');
     await page.evaluate(()=>window.seek(74));
     assert.equal(await page.locator('[data-preview-lyric="1"]').count(),1);
-    assert.equal(await page.locator('[data-outgoing-lyric],[data-flow-past],[data-whisper-past]').count(),0,'explicit blocks do not resurrect expired lyric trails');
+    if(effect.motion?.flow) {
+      assert.equal(await page.locator('[data-whisper-past]').count(),0);
+      assert.equal(await page.locator('[data-flow-past]').count(),1,'timed flow keeps completed prior blocks as column history');
+      assert.deepEqual(await page.locator('[data-flow-past] [data-word-active]').allTextContents(),['First','word'],'timed flow keeps completed prior block words');
+    } else {
+      assert.equal(await page.locator('[data-outgoing-lyric],[data-flow-past],[data-whisper-past]').count(),0,'explicit blocks do not resurrect expired lyric trails');
+    }
   }
   const attached={...timedSong[0],attachment:{end:1.2,segments:[{clipId:'clip',offsetFrames:30}]},
     perspective:{corners:[{x:.06,y:.03},{x:.94,y:.03},{x:.94,y:.29},{x:.06,y:.29}],aspect:'wide'}};

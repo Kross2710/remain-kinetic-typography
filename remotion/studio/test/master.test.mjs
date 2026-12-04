@@ -20,21 +20,23 @@ const wide = {width: 1280, height: 720};
 async function ffmpeg(args) {
   await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
 }
-async function encode(path, {size = '320x180', frames = 3, pix = 'yuv420p', range, audio = false, codec = 'libx264', vf} = {}) {
+async function encode(path, {size = '320x180', frames = 3, pix = 'yuv420p', range, audio = false, codec = 'libx264', vf, color = '0x101010', source} = {}) {
   await ffmpeg([
-    '-f', 'lavfi', '-i', `color=c=0x101010:size=${size}:rate=30`,
-    ...(audio ? ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'] : []),
+    '-f', 'lavfi', '-i', source ?? `color=c=${color}:size=${size}:rate=30`,
+    ...(audio ? ['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${frames / 30}`] : []),
     '-frames:v', String(frames),
     ...(vf ? ['-vf', vf] : []),
     '-c:v', codec, '-preset', 'veryfast', '-pix_fmt', pix,
-    ...(range ? ['-color_range', range] : []),
+    ...(range === 'tv'
+      ? ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+      : range ? ['-color_range', range] : []),
     ...(audio ? ['-c:a', 'aac', '-b:a', '256k', '-ac', '2', '-ar', '48000', '-shortest'] : []),
     path,
   ]);
 }
 async function probe(path) {
   const {stdout} = await exec('ffprobe', ['-v', 'error', '-show_entries',
-    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,nb_read_frames,duration:format=format_name,duration',
+    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,color_space,sample_aspect_ratio,nb_read_frames,duration:format=format_name,duration',
     '-count_frames', '-of', 'json', path]);
   return JSON.parse(stdout);
 }
@@ -46,6 +48,7 @@ test('master validation rejects a bad file and accepts limited-range H.264', asy
   const mpeg4 = join(dir, 'mpeg4.mp4');
   const full = join(dir, 'full.mp4');
   const wideSar = join(dir, 'sar.mp4');
+  const untagged = join(dir, 'untagged.mp4');
   const truncated = join(dir, 'truncated.mp4');
   try {
     await encode(good, {size: '1920x1080', range: 'tv', audio: true, vf: 'scale=1920:1080:flags=lanczos:in_range=tv:out_range=tv,format=yuv420p'});
@@ -53,12 +56,14 @@ test('master validation rejects a bad file and accepts limited-range H.264', asy
     await encode(mpeg4, {size: '1920x1080', codec: 'mpeg4'});
     await encode(full, {size: '1920x1080', pix: 'yuvj420p', range: 'pc'});
     await encode(wideSar, {size: '1920x1080', range: 'tv', vf: 'setsar=2,scale=1920:1080:flags=lanczos:in_range=tv:out_range=tv,format=yuv420p'});
+    await encode(untagged, {size: '1920x1080', vf: 'scale=1920:1080:flags=lanczos,format=yuv420p'});
     await writeFile(truncated, (await readFile(good)).subarray(0, 400));
     await assertIs1080Master(good, {fps: 30, frames: 3, duration: 0.1, audio: true});
     await assertIs1080Master(silent, {fps: 30, frames: 3, duration: 0.1, audio: false});
     await assert.rejects(assertIs1080Master(mpeg4), /H\.264/);
     await assert.rejects(assertIs1080Master(full), /yuv420p|color range|limited/i);
     await assert.rejects(assertIs1080Master(wideSar), /square pixels/);
+    await assert.rejects(assertIs1080Master(untagged), /limited-range yuv420p/i);
     await assert.rejects(assertIs1080Master(truncated), /could not be read|H\.264|MP4/i);
     await assert.rejects(assertIs1080Master(silent, {audio: true}), /AAC/);
     await assert.rejects(assertIs1080Master(good, {audio: false}), /unexpected audio/i);
@@ -337,6 +342,103 @@ test('ffprobe validation times out instead of hanging', async () => {
   try {
     await encode(file, {size: '1920x1080', frames: 3, range: 'tv'});
     await assert.rejects(assertIs1080Master(file, {}, {timeoutMs: 1}), (error) => error.code === 'JOB_TIMEOUT' || /timed out/i.test(error.message));
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('portrait 720x1280 full-range video upscales with square pixels and black pillarboxes', async (t) => {
+  const base = await studio(t, {render: async (job) => {
+    await encode(job.outputLocation, {
+      size: '720x1280', frames: 3, pix: 'yuvj420p', range: 'pc', audio: true, color: '0x20d030',
+    });
+  }});
+  const jobId = await startJob(base, {...project, width: 720, height: 1280});
+  await waitFor(base, jobId, 'done');
+  const response = await fetch(`${base}/api/render/jobs/${jobId}/file`);
+  assert.equal(response.status, 200);
+  const path = join(tmpdir(), `remain-portrait-${jobId}.mp4`);
+  await writeFile(path, Buffer.from(await response.arrayBuffer()));
+  try {
+    const info = await probe(path);
+    const video = info.streams.find((stream) => stream.codec_type === 'video');
+    const audio = info.streams.find((stream) => stream.codec_type === 'audio');
+    assert.deepEqual([video.codec_name, video.width, video.height, video.pix_fmt, video.color_range, video.sample_aspect_ratio, video.color_space],
+      ['h264', 1920, 1080, 'yuv420p', 'tv', '1:1', 'bt709']);
+    assert.equal(Number(video.nb_read_frames), 3);
+    assert.equal(audio.codec_name, 'aac');
+    const sample = async (x, y) => {
+      const {stdout} = await exec('ffmpeg', ['-v', 'error', '-i', path, '-map', '0:v:0', '-frames:v', '1',
+        '-vf', `format=rgb24,crop=1:1:${x}:${y}`, '-f', 'rawvideo', 'pipe:1'], {encoding: 'buffer', maxBuffer: 64});
+      return [...stdout.subarray(0, 3)];
+    };
+    const pillarbox = await sample(10, 10);
+    const center = await sample(960, 540);
+    assert.ok(pillarbox.every((c) => c <= 3), `pillarbox should be black, got ${pillarbox}`);
+    assert.ok(Math.abs(center[0] - 32) <= 5 && Math.abs(center[1] - 208) <= 5 && Math.abs(center[2] - 48) <= 5,
+      `portrait content shifted color: ${center}`);
+  } finally {
+    await rm(path, {force: true});
+  }
+});
+
+test('full-range to limited-range color fidelity across luminance, saturated colors and gradient', async (t) => {
+  let nextSource = null;
+  const dir = await mkdtemp(join(tmpdir(), 'remain-color-matrix-'));
+  const base = await studio(t, {render: async (job) => {
+    await encode(job.outputLocation, nextSource);
+  }});
+  const fixtures = [
+    ['nearblack', '0x101010', [16, 16, 16]],
+    ['midtone', '0x808080', [128, 128, 128]],
+    ['nearwhite', '0xebebeb', [235, 235, 235]],
+    ['red', '0xe02020', [224, 32, 32]],
+    ['green', '0x20d030', [32, 208, 48]],
+    ['blue', '0x2040e0', [32, 64, 224]],
+    ['amber', '0xf0b15c', [240, 177, 92]],
+  ];
+  try {
+    for (const [name, color, expectedRgb] of fixtures) {
+      const nativeFile = join(dir, `${name}-native.mp4`);
+      nextSource = {size: '320x180', frames: 1, pix: 'yuvj420p', range: 'pc', color};
+      await encode(nativeFile, nextSource);
+      const {stdout: srcStdout} = await exec('ffmpeg', ['-v', 'error', '-i', nativeFile, '-frames:v', '1',
+        '-vf', 'format=rgb24,crop=1:1:100:80', '-f', 'rawvideo', 'pipe:1'], {encoding: 'buffer', maxBuffer: 64});
+      const srcRgb = [...srcStdout.subarray(0, 3)];
+      const jobId = await startJob(base, {...project, ...wide, durationInFrames: 1});
+      await waitFor(base, jobId, 'done');
+      const outPath = join(dir, `${name}-master.mp4`);
+      await writeFile(outPath, Buffer.from(await (await fetch(`${base}/api/render/jobs/${jobId}/file`)).arrayBuffer()));
+      const info = await probe(outPath);
+      const video = info.streams.find((stream) => stream.codec_type === 'video');
+      assert.deepEqual([video.pix_fmt, video.color_range, video.sample_aspect_ratio, video.color_space], ['yuv420p', 'tv', '1:1', 'bt709'], name);
+      const {stdout: outStdout} = await exec('ffmpeg', ['-v', 'error', '-i', outPath, '-frames:v', '1',
+        '-vf', 'format=rgb24,crop=1:1:960:540', '-f', 'rawvideo', 'pipe:1'], {encoding: 'buffer', maxBuffer: 64});
+      const outRgb = [...outStdout.subarray(0, 3)];
+      for (let i = 0; i < 3; i++) {
+        assert.ok(Math.abs(outRgb[i] - srcRgb[i]) <= 4, `${name}: source ${srcRgb} -> master ${outRgb}`);
+        assert.ok(Math.abs(outRgb[i] - expectedRgb[i]) <= 4, `${name}: expected ${expectedRgb} -> master ${outRgb}`);
+      }
+    }
+    nextSource = {
+      size: '320x180', frames: 1, pix: 'yuvj420p', range: 'pc',
+      source: "nullsrc=s=320x180:r=30,format=yuvj420p,geq=lum='clip(floor(255*X/(W-1)),0,255)':cb=128:cr=128",
+    };
+    const gradJob = await startJob(base, {...project, ...wide, durationInFrames: 1});
+    await waitFor(base, gradJob, 'done');
+    const gradPath = join(dir, 'gradient-master.mp4');
+    await writeFile(gradPath, Buffer.from(await (await fetch(`${base}/api/render/jobs/${gradJob}/file`)).arrayBuffer()));
+    const {stdout: row} = await exec('ffmpeg', ['-v', 'error', '-i', gradPath, '-frames:v', '1',
+      '-vf', 'format=rgb24,crop=1920:1:0:540', '-f', 'rawvideo', 'pipe:1'], {encoding: 'buffer', maxBuffer: 1920 * 3 + 64});
+    const lumaAt = (x) => Math.round((row[x * 3] + row[x * 3 + 1] + row[x * 3 + 2]) / 3);
+    assert.ok(lumaAt(12) <= 10, `gradient dark end clipped: ${lumaAt(12)}`);
+    assert.ok(lumaAt(1908) >= 245, `gradient bright end clipped: ${lumaAt(1908)}`);
+    let prev = lumaAt(30);
+    for (const x of [320, 640, 960, 1280, 1600, 1890]) {
+      const cur = lumaAt(x);
+      assert.ok(cur > prev + 25, `gradient not monotonic across x=${x}: ${prev} -> ${cur}`);
+      prev = cur;
+    }
   } finally {
     await rm(dir, {recursive: true, force: true});
   }

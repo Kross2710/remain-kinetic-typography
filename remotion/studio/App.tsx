@@ -5,7 +5,7 @@ import {PerspectiveEditor} from './components/PerspectiveEditor';
 import {attachCue,detachCue,removeCueAttachments,splitCueAttachments} from './lyric-attachment.mjs';
 import {movePerspectiveCorners,type PerspectiveCorners} from './perspective.mjs';
 import {lyricBlocks,activeSongCue,attachmentFrameDelta} from './lyric-blocks.mjs';
-import {activeAt,clipCues,DEMO_SECONDS,FPS,importLyrics,MAX_AUDIO_BYTES,MAX_SECONDS,MAX_VIDEO_BYTES,rangeFromSeconds,setCueStart,setWordStart,timelineLength,validateProject,type Cue,type RenderRange} from './project.mjs';
+import {activeAt,clipCues,DEMO_SECONDS,FPS,importLyrics,legacyTimelineLength,MAX_AUDIO_BYTES,MAX_SECONDS,MAX_VIDEO_BYTES,rangeFromSeconds,setCueStart,setWordStart,timelineLength,validateProject,type Cue,type RenderRange} from './project.mjs';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Textarea} from '@/components/ui/textarea';
@@ -135,7 +135,7 @@ export default function Studio() {
   const missingMedia=missingAudio||missingLegacyVideo||missingSources.size>0;
   const length=videoMode
     ? Math.max(1,videoTrackFrames(videoTrack),videoTrack.length?0:audio?timelineLength(audio.seconds,null):0)
-    : missingMedia&&legacyTiming?legacyTiming.length:timelineLength(audio?.seconds ?? null,video?.seconds ?? null);
+    : legacyTimelineLength({audioSeconds:audio?.seconds ?? null,videoSeconds:video?.seconds ?? null,missingMedia,storedLength:legacyTiming?.length ?? null});
   const videoLength=video ? timelineLength(null,video.seconds) : missingLegacyVideo ? legacyTiming?.videoLength : undefined;
   const duration=length/FPS;
   const endInput=rangeEnd ?? duration.toFixed(3).replace(/\.?0+$/,'');
