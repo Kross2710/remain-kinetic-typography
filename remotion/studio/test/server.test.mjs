@@ -472,14 +472,45 @@ test('reports render progress while a render is running', async (t) => {
   assert.equal(finishing.progress, 0.85, 'Render ends at 85%; the master pipeline closes the bar');
   job.report({phase: 'publish', progress: 1});
   const published = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
-  assert.equal(published.progress, 1, 'The last stage must close the bar at 100%');
+  assert.ok(published.progress < 1, 'A running job must not report 100% before the master is published and downloadable');
+  assert.equal(published.progress, 0.99, 'The publish stage keeps the bar at its 99% floor while the job is still running');
   midRender.resolve();
-  const {file} = await downloadJob(base, jobId);
+  const {job: doneJob, file} = await downloadJob(base, jobId);
   assert.equal(file.status, 200);
   await file.arrayBuffer();
+  assert.equal(doneJob.status, 'done', 'Only a completed job reports the done status');
+  assert.equal(doneJob.progress, 1, 'A completed, downloadable master closes the bar at 100%');
+  assert.equal(doneJob.renderedFrames, 30, 'Terminal renderedFrames is preserved on completion');
+  assert.equal(doneJob.totalFrames, 30, 'Terminal totalFrames is preserved on completion');
+  assert.equal(doneJob.etaMs, null, 'A completed job reports no remaining time');
   const gone = await fetch(`${base}/api/render/jobs/${jobId}`);
   assert.equal(gone.status, 404, 'A downloaded job must stop being pollable');
   await gone.json();
+});
+
+test('reports the render ETA as unknown unless it is a positive estimate', async (t) => {
+  const entered = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  const base = await studio(t, {render: async (job) => {
+    entered.resolve(job);
+    await held.promise;
+    await render(job);
+  }});
+  const jobId = await startJob(base);
+  const job = await entered.promise;
+  job.report({phase: 'render', progress: 0.5, etaMs: 0});
+  let view = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(view.etaMs, null, 'A zero render ETA must be reported as unknown, not zero');
+  job.report({phase: 'render', progress: 0.5, etaMs: undefined});
+  view = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(view.etaMs, null, 'An undefined render ETA must be reported as unknown');
+  job.report({phase: 'render', progress: 0.5, etaMs: 4500});
+  view = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(view.etaMs, 4500, 'A valid positive render ETA is preserved');
+  held.resolve();
+  const {file} = await downloadJob(base, jobId);
+  assert.equal(file.status, 200);
+  await file.arrayBuffer();
 });
 
 test('job reads stay inside the same local network boundary as renders', async (t) => {

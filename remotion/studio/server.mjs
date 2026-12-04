@@ -610,9 +610,15 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       if (job.status !== 'running') return;
       const ratio = Math.min(1, Math.max(0, update.progress ?? job.progress));
       const nextProgress = ((phaseFloor[update.phase] ?? 0) + (phaseSpan[update.phase] ?? 0) * ratio) / 100;
-      Object.assign(job, update, {
-        progress: Math.max(job.progress, nextProgress),
-      });
+      // A running job never closes the bar: 100% is reserved for the completion
+      // transition, so a publish/validate report can't reach it before the master
+      // is actually published and downloadable.
+      const progress = Math.min(0.99, Math.max(job.progress, nextProgress));
+      // An ETA that is not a positive finite estimate is "unknown", never zero.
+      const etaMs = 'etaMs' in update
+        ? (Number.isFinite(update.etaMs) && update.etaMs > 0 ? update.etaMs : null)
+        : job.etaMs;
+      Object.assign(job, update, {progress, etaMs});
     };
     try {
       const mediaCount = Number(Boolean(audio)) + Number(Boolean(video)) + clipAssets.size;
