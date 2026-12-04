@@ -672,15 +672,15 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.timer.unref?.();
     } catch (error) {
       const cancelled = job.controller.signal.aborted && !job.publishing;
+      if (!cancelled && !(error instanceof RequestError)) console.error('Studio render failed:', error);
+      await removeJobFiles(job);
       job.status = cancelled ? 'cancelled' : 'failed';
       job.phase = job.status;
       job.finishedAtMs = Date.now();
       if (!cancelled) {
         job.error = error instanceof RequestError ? error.message
           : 'Could not render the video. Check the Studio server logs.';
-        if (!(error instanceof RequestError)) console.error('Studio render failed:', error);
       }
-      await removeJobFiles(job);
       retireJob(job);
     } finally {
       media = undefined;

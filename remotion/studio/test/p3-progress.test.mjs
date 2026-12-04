@@ -377,3 +377,21 @@ test('upscale ETA is reported in milliseconds rather than seconds', async (t) =>
     `upscale ETA must be milliseconds (expected >= 400ms for 80 remaining frames at ~100fps, got ${sampled?.etaMs})`);
   assert.equal(done.progress, 1);
 });
+
+test('slot is immediately reusable once a cancelled job reports cancelled', async (t) => {
+  const held = hold('upscale');
+  const base = await studio(t, {masterHooks: {onStage: held.onStage}});
+  const jobId = await startJob(base, form(project(30)));
+  await held.ready;
+  assert.equal((await cancel(base, jobId)).status, 200);
+  held.release();
+  const cancelledJob = await waitForStatus(base, jobId, 'cancelled');
+  assert.equal(cancelledJob.status, 'cancelled');
+  // Must succeed on the very first attempt without polling or retry.
+  const nextRes = await fetch(`${base}/api/render`, {method: 'POST', body: form(project(30)), headers: {Origin: base}});
+  assert.equal(nextRes.status, 202, `expected immediate 202 after cancelled, got ${nextRes.status}`);
+  const {jobId: nextJobId} = await nextRes.json();
+  const done = await waitForStatus(base, nextJobId, 'done');
+  assert.equal(done.progress, 1);
+  assert.equal(done.totalFrames, 30);
+});
