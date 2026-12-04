@@ -42,7 +42,7 @@ try {
   await dialog.getByLabel('Phạm vi xuất').selectOption('range');
   await page.keyboard.press('Escape');
   await dialog.waitFor({state: 'hidden'});
-  assert.equal(await exportButton.evaluate(el => document.activeElement === el), true);
+  await page.getByRole('button', {name: 'Xuất MP4', exact: true}).and(page.locator(':focus')).waitFor();
   const timeline = page.getByRole('slider', {name: 'Vị trí timeline'});
   await timeline.fill('30');
   await exportButton.click();
