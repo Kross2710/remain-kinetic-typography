@@ -126,7 +126,7 @@ function sendFile(res, filename) {
   });
 }
 
-function mediaProgress(seconds, onProgress) {
+export function mediaProgress(seconds, onProgress) {
   let lastPercent = -1;
   return (line) => {
     line = line.trimEnd();
