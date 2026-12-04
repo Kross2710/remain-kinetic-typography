@@ -40,6 +40,7 @@ try {
   assert.ok(preview.every(channel => Math.abs(channel - 16) <= 2), `Preview must show source frame 0: ${preview}`);
   const download = page.waitForEvent('download', {timeout: 120_000});
   await button('Xuất MP4').click();
+  await page.getByRole('dialog', {name: 'Thiết lập xuất video'}).getByRole('button', {name: 'Xuất MP4', exact: true}).click();
   const file = await (await download).path();
   const rendered = [...ffmpeg(['-i', file, '-vf', sample, '-an', '-f', 'rawvideo', '-'])];
   assert.equal(rendered.length, 3, 'The half-open trim exports one composition frame');

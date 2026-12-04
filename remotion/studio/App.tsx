@@ -7,7 +7,11 @@ import {movePerspectiveCorners,type PerspectiveCorners} from './perspective.mjs'
 import {lyricBlocks,activeSongCue,attachmentFrameDelta} from './lyric-blocks.mjs';
 import {activeAt,clipCues,DEMO_SECONDS,FPS,importLyrics,legacyTimelineLength,MAX_AUDIO_BYTES,MAX_SECONDS,MAX_VIDEO_BYTES,rangeFromSeconds,setCueStart,setWordStart,timelineLength,validateProject,type Cue,type RenderRange} from './project.mjs';
 import {Button} from '@/components/ui/button';
+import {Checkbox} from '@/components/ui/checkbox';
+import {Dialog,DialogContent,DialogDescription,DialogTitle,DialogTrigger} from '@/components/ui/dialog';
 import {Input} from '@/components/ui/input';
+import {NativeSelect} from '@/components/ui/native-select';
+import {Progress} from '@/components/ui/progress';
 import {Textarea} from '@/components/ui/textarea';
 import {Tabs,TabsContent,TabsList,TabsTrigger} from '@/components/ui/tabs';
 import {LyricSyncPanel} from '@/components/LyricSyncPanel';
@@ -99,7 +103,10 @@ export default function Studio() {
   const [frame,setFrame]=useState(0);
   const [playing,setPlaying]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [exportOpen,setExportOpen]=useState(false);
+  const [exportError,setExportError]=useState('');
   const [renderJob,setRenderJob]=useState<RenderJob|null>(null);
+  const cancelRenderButton=useRef<HTMLButtonElement>(null);
   const activeJobId=useRef<string|null>(null);
   const uploadAbort=useRef<AbortController|null>(null);
   const sessionDb=useRef<IDBDatabase|null>(null);
@@ -597,6 +604,7 @@ export default function Studio() {
     if(lastSave.current.applied!==sessionApplied)lastSave.current={...lastSave.current,content:sessionContent,applied:sessionApplied};
   },[sessionApplied,sessionContent]);
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
+  const canExport=!exportUnavailable;
   function saveProject() {
     setError('');setNotice('');
     try {
@@ -674,8 +682,8 @@ export default function Studio() {
     uploadAbort.current?.abort();
   }
   async function exportClip() {
-    if(exportUnavailable || rangeError || busy)return;
-    setError('');setNotice('');setBusy(true);
+    if (busy || uploadAbort.current || rangeError || !canExport) return;
+    setError('');setExportError('');setNotice('');setBusy(true);
     setRenderJob({phase:'upload',progress:0,renderedFrames:null,totalFrames:null,etaSeconds:null});
     const upload=new AbortController();
     uploadAbort.current=upload;
@@ -694,14 +702,16 @@ export default function Studio() {
       activeJobId.current=jobId;
       // The id is the only handle to a render that outlives this page.
       rememberJobId(jobId);
+      setExportOpen(false);
       const finished=await watchRenderJob(jobId);
       if(finished.status==='cancelled'){setNotice('Đã huỷ render.');return;}
       if(finished.status!=='done')throw Error(finished.error || 'Không xuất được video.');
       await downloadJobFile(jobId);
       setNotice('Đã xuất MP4.');
     } catch(e){
-      if(upload.signal.aborted)setNotice('Đã huỷ trước khi render bắt đầu.');
-      else setError(errText(e));
+      if(upload.signal.aborted)setExportError('Đã huỷ trước khi render bắt đầu.');
+      else if(activeJobId.current)setError(errText(e));
+      else setExportError(errText(e));
     }
     finally {activeJobId.current=null;forgetJobId();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
   }
@@ -718,6 +728,7 @@ export default function Studio() {
   // and take the video once it lands.
   const resumeRenderJob=useEffectEvent(async (id:string)=>{
     setBusy(true);
+    setExportOpen(false);
     // The reattached id has to be the cancel target too: the button appears
     // because the job is busy, so it must be able to stop that job.
     activeJobId.current=id;
@@ -801,7 +812,7 @@ export default function Studio() {
   }
 
   const tapFromKeyboard = useEffectEvent((e: KeyboardEvent) => {
-    if (inspectorTab!=='sync') return;
+    if (exportOpen || inspectorTab!=='sync') return;
     const space=e.code==='Space';
     if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.ctrlKey || e.metaKey || (!space && e.key.toLowerCase()!=='t')) return;
     if (e.target instanceof HTMLElement) {
@@ -817,7 +828,7 @@ export default function Studio() {
     tap();
   });
   const editorFromKeyboard = useEffectEvent((e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.isComposing || e.repeat) return;
+    if (exportOpen || e.defaultPrevented || e.isComposing || e.repeat) return;
     const key = e.key.toLowerCase();
     const modifier = e.ctrlKey || e.metaKey;
     // Ctrl+Z typed in the lyrics field stays a text undo, not a cue undo.
@@ -905,9 +916,77 @@ export default function Studio() {
   return <div className="studio">
     <header className="topbar">
       <div className="identity"><span className="mark" aria-hidden="true">R</span><div><h1>Remain Studio</h1><span>VIDEO CHỮ CHUYỂN ĐỘNG</span></div></div>
-      <div className="toolbar"><Button type="button" variant="outline" disabled={busy} onClick={()=>restartSession('video')}>Project video mới</Button><label>Khung hình<select value={wide?'wide':'tall'} onChange={e=>setWide(e.target.value==='wide')}><option value="tall">9:16 · Dọc</option><option value="wide">16:9 · Ngang</option></select></label>
-      <Button type="button" className="px-3 font-semibold min-[781px]:px-4" disabled={busy || Boolean(rangeError) || exportUnavailable} onClick={exportClip}>{busy?(renderJob?`Đang render… ${Math.round(renderJob.progress*100)}%`:'Đang render…'):'Xuất MP4'}</Button>{busy && <Button type="button" variant="outline" className="px-3 min-h-[44px] min-[781px]:px-4" onClick={cancelRender}>Huỷ render</Button>}</div>
+      <div className="toolbar min-w-0 flex-wrap justify-end"><Button type="button" variant="outline" disabled={busy} onClick={()=>restartSession('video')}>Project video mới</Button><label>Khung hình<select value={wide?'wide':'tall'} onChange={e=>setWide(e.target.value==='wide')}><option value="tall">9:16 · Dọc</option><option value="wide">16:9 · Ngang</option></select></label>
+      <Dialog open={exportOpen} onOpenChange={open=>{
+        if (busy) return;
+        setExportError('');
+        setExportOpen(open);
+      }}>
+        <DialogTrigger asChild>
+          <Button type="button" className="px-3 font-semibold min-[781px]:px-4" disabled={busy || !canExport}>
+            {busy?'Đang render…':'Xuất MP4'}
+          </Button>
+        </DialogTrigger>
+        <DialogContent onCloseAutoFocus={event=>{
+          if (!cancelRenderButton.current) return;
+          event.preventDefault();
+          cancelRenderButton.current.focus();
+        }}>
+          <div>
+            <DialogTitle className="text-lg font-semibold">Thiết lập xuất video</DialogTitle>
+            <DialogDescription className="mt-1 text-sm text-muted-foreground">MP4 / H.264</DialogDescription>
+          </div>
+          <form className="grid min-w-0 gap-4" noValidate onSubmit={event=>{event.preventDefault();void exportClip();}}>
+            <fieldset disabled={busy} className="m-0 grid min-w-0 gap-3 border-0 p-0">
+              <label className="grid gap-1 text-sm">Phạm vi xuất
+                <NativeSelect value={renderMode} onChange={e=>setRenderMode(e.target.value==='range'?'range':'all')}>
+                  <option value="all">Toàn bộ timeline</option><option value="range">Một đoạn</option>
+                </NativeSelect>
+              </label>
+              {renderMode==='range' && <div className="grid gap-3 min-[480px]:grid-cols-2">
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+                  <label className="grid min-w-0 gap-1 text-sm">Bắt đầu (giây)
+                    <Input className="min-h-[44px]" type="number" min="0" max={duration} step="any" value={rangeStart} onChange={e=>setRangeStart(e.target.value)}/>
+                  </label>
+                  <Button type="button" variant="outline" className="min-h-[44px]" onClick={()=>setRangeStart(time.toFixed(3))}>Lấy mốc đầu</Button>
+                </div>
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+                  <label className="grid min-w-0 gap-1 text-sm">Kết thúc (giây)
+                    <Input className="min-h-[44px]" type="number" min="0" max={duration} step="any" value={endInput} onChange={e=>setRangeEnd(e.target.value)}/>
+                  </label>
+                  <Button type="button" variant="outline" className="min-h-[44px]" onClick={()=>setRangeEnd(time.toFixed(3))}>Lấy mốc cuối</Button>
+                </div>
+              </div>}
+              <div>
+                <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox checked={gpuExport} aria-describedby="gpu-export-help" onCheckedChange={checked=>setGpuExport(checked===true)}/>Vẽ khung hình bằng iGPU
+                </label>
+                <p id="gpu-export-help" className="text-xs text-muted-foreground">Nhanh hơn trên card tích hợp; chữ có thể khác nhẹ về antialias.</p>
+              </div>
+            </fieldset>
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <label htmlFor="render-duration">Thời lượng xuất</label>
+              <output id="render-duration" className="font-mono text-primary">{rangeError?'—':seconds((renderRange?renderRange.endFrame-renderRange.startFrame:length)/FPS)}</output>
+            </div>
+            {rangeError && <p className="text-sm text-destructive" role="status">{rangeError}</p>}
+            {exportError && <p className="text-sm text-destructive" role="alert">{exportError}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px]" onClick={busy?cancelRender:()=>setExportOpen(false)}>
+                {busy?'Huỷ tải lên':'Đóng'}
+              </Button>
+              <Button type="submit" className="min-h-[44px]" disabled={busy || Boolean(rangeError) || !canExport}>
+                {busy?'Đang tải lên…':'Xuất MP4'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+      {busy && !exportOpen && <Button ref={cancelRenderButton} type="button" variant="outline" className="px-3 min-h-[44px] min-[781px]:px-4" onClick={cancelRender}>Huỷ render</Button>}</div>
     </header>
+    {busy && !exportOpen && <div className="render-progress mb-2 ml-auto grid w-full max-w-sm gap-1.5">
+      <Progress aria-label="Tiến độ xuất video" className="border border-border" value={Math.round((renderJob?.progress ?? 0)*100)}/>
+      <span role="status" aria-live="polite" className="font-mono text-xs text-muted-foreground">{renderJob?renderStatus(renderJob):'Đang chuẩn bị render…'}</span>
+    </div>}
     <main className="workspace">
       <section className="viewer min-[781px]:self-start" aria-label="Preview">
         <div className="section-bar"><h2>Preview</h2><span className="badge">{PRESET_LABELS[effect.preset==='web-match'?'web-match':(visibleCues[liveLine]?.effect ?? effect).preset].split(' · ')[0]}</span></div>
@@ -997,19 +1076,6 @@ export default function Studio() {
         onScroll={scrollTimeline} onSeek={seek} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>
       </section>
     </main>
-    <section className="export-options" aria-label="Thiết lập xuất video">
-      <div className="section-bar"><h2>Thiết lập xuất</h2><output id="render-duration">{rangeError?'—':seconds((renderRange?renderRange.endFrame-renderRange.startFrame:length)/FPS)}</output></div>
-      {busy && <div className="render-progress"><progress value={Math.round((renderJob?.progress ?? 0)*100)} max={100}/><span role="status" aria-live="polite">{renderJob?renderStatus(renderJob):'Đang chuẩn bị render…'}</span></div>}
-      <div className="range-fields flex flex-wrap items-end gap-3">
-        <label>Phạm vi xuất<select value={renderMode} onChange={e=>setRenderMode(e.target.value==='range'?'range':'all')}><option value="all">Toàn bộ timeline</option><option value="range">Một đoạn</option></select></label>
-        {renderMode==='range' && <>
-          <div><label>Bắt đầu (giây)<Input className="w-[105px]" type="number" min="0" max={duration} step="any" value={rangeStart} onChange={e=>setRangeStart(e.target.value)}/></label><Button type="button" variant="outline" onClick={()=>setRangeStart(time.toFixed(3))}>Lấy mốc đầu</Button></div>
-          <div><label>Kết thúc (giây)<Input className="w-[105px]" type="number" min="0" max={duration} step="any" value={endInput} onChange={e=>setRangeEnd(e.target.value)}/></label><Button type="button" variant="outline" onClick={()=>setRangeEnd(time.toFixed(3))}>Lấy mốc cuối</Button></div>
-        </>}
-      </div>
-      <label className="flex min-h-[44px] items-center gap-2 text-sm"><input className="size-4" type="checkbox" checked={gpuExport} onChange={e=>setGpuExport(e.target.checked)}/><span>Vẽ khung hình bằng iGPU</span><span className="opacity-70">Nhanh hơn trên card tích hợp; chữ có thể khác nhẹ về antialias.</span></label>
-      {rangeError && <p className="error" role="status">{rangeError}</p>}
-    </section>
     <footer><span>Render bằng máy đang chạy Studio · MP4 / H.264</span><div role={error?'alert':'status'} className={error?'error':''}>{error || (busy?'Đang render trên máy. Render vẫn chạy nếu bạn reload trang.':notice)}</div></footer>
   </div>;
 }

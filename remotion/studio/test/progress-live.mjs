@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -11,17 +12,37 @@ import {startStudioServer} from '../server.mjs';
 const project = {
   width: 720,
   height: 1280,
-  durationInFrames: 90,
+  durationInFrames: 450,
+  // Render only the final 50 frames while still preparing the full media range.
+  renderRange: {startFrame: 400, endFrame: 450},
   cues: [{text: 'Một nhịp thở', start: 0, words: [{text: 'Một', start: 0}, {text: 'nhịp', start: 0.8}, {text: 'thở', start: 1.6}]}],
 };
 
+const scratch = await mkdtemp(join(tmpdir(), 'remain-progress-'));
+
+// Write the moving video fixture to disk so it is not limited by execFileSync's output buffer.
+const clipPath = join(scratch, 'source.mkv');
+execFileSync('ffmpeg', [
+  '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=30',
+  '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '15',
+  '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', '-f', 'matroska', clipPath,
+]);
+const audioPath = join(scratch, 'audio.flac');
+execFileSync('ffmpeg', [
+  '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=880', '-t', '15',
+  '-c:a', 'flac', '-f', 'flac', audioPath,
+]);
+const clipBytes = readFileSync(clipPath);
+const audioBytes = readFileSync(audioPath);
+
 const server = await startStudioServer({port: 0});
 const base = `http://127.0.0.1:${server.address().port}`;
-const scratch = await mkdtemp(join(tmpdir(), 'remain-progress-'));
 let samples = [];
 try {
   const data = new FormData();
   data.set('project', JSON.stringify(project));
+  data.set('audio', new Blob([audioBytes], {type: 'audio/flac'}), 'sample.flac');
+  data.set('video', new Blob([clipBytes], {type: 'video/matroska'}), 'sample.mkv');
   const startedUpload = await fetch(`${base}/api/render`, {method: 'POST', body: data});
   if (startedUpload.status !== 202) throw Error(`Render start failed: ${await startedUpload.text()}`);
   const {jobId} = await startedUpload.json();
@@ -31,9 +52,10 @@ try {
     job = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
     if (job.status === 'running') samples.push({...job, at: Date.now() - started});
     else break;
-    await delay(250);
+    await delay(100);
   }
   if (job?.status !== 'done') throw Error(`Render did not finish: ${JSON.stringify(job)}`);
+  assert.equal(job.progress, 1, 'A completed render reports 100%');
   const file = await fetch(`${base}/api/render/jobs/${jobId}/file`);
   if (file.status !== 200) throw Error(`Video download failed: ${file.status}`);
   assert.match(file.headers.get('content-type'), /^video\/mp4\b/);
@@ -54,6 +76,7 @@ try {
     'Progress must not leak render workspace paths');
 
   const phases = new Set(samples.map(sample => sample.phase));
+  assert.ok(phases.has('prepare'), `Preparation was never reported: ${[...phases]}`);
   assert.ok(phases.has('bundle'), `Bundling was never reported: ${[...phases]}`);
   // The frame loop is reported as 'render' for a moment and then as stitchStage
   // 'encoding'; a poll can legitimately miss the handover, so either counts.
@@ -66,10 +89,6 @@ try {
   const percent = (phase) => samples.filter(s => s.phase === phase).map(s => s.progress);
   assert.ok(percent('bundle').some(p => p > 0 && p <= 1), 'Bundle progress must move between 0 and 1');
   assert.ok(percent('encoding').some(p => p > 0), 'Frame rendering must move above 0');
-  // The final stage closes at 100% only when the file is ready, so the last
-  // polled value depends on poll cadence; what matters is how far it got.
-  assert.ok(Math.max(...samples.map(s => s.progress)) >= 0.85,
-    `Progress never approached completion: ${Math.max(...samples.map(s => s.progress))}`);
   for (const phase of phases) {
     const values = percent(phase);
     for (let i = 1; i < values.length; i++) {
@@ -82,12 +101,14 @@ try {
     assert.ok(overall[i] >= overall[i - 1], `Overall progress went backwards: ${overall}`);
   }
   assert.ok(percent('bundle').every(p => p >= 0.05 && p <= 0.25),
-    `Bundling must stay inside its slice of the bar: ${percent('bundle')}`);
+    `Bundle must stay inside its slice of the bar: ${percent('bundle')}`);
   assert.ok(percent('encoding').every(p => p >= 0.25 && p <= 1),
-    `Rendering must stay inside its slice of the bar: ${percent('encoding')}`);
+    `Frame rendering must stay inside its slice of the bar: ${percent('encoding')}`);
+  assert.ok(percent('prepare').every(p => p >= 0.03 && p <= 0.15),
+    `Preparation must stay inside its slice of the bar: ${percent('prepare')}`);
 
   const renderSamples = samples.filter(s => s.phase === 'render' || s.phase === 'encoding' || s.phase === 'muxing');
-  assert.ok(renderSamples.every(s => s.totalFrames === 90), 'Render samples must carry the frame count');
+  assert.ok(renderSamples.every(s => s.totalFrames === 50), 'Render samples must carry the frame count');
   assert.ok(renderSamples.some(s => Number.isFinite(s.etaMs) && s.etaMs > 0),
     'No remaining-time estimate was produced during rendering');
   const eta = renderSamples.filter(s => Number.isFinite(s.etaMs));
@@ -98,7 +119,7 @@ try {
   const meta = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format',
     '-of', 'json', join(scratch, 'clip.mp4')], {encoding: 'utf8'}));
   const video = meta.streams.find(stream => stream.codec_type === 'video');
-  assert.deepEqual([video.codec_name, video.width, video.height, video.nb_frames], ['h264', 1920, 1080, '90']);
+  assert.deepEqual([video.codec_name, video.width, video.height, video.nb_frames], ['h264', 1920, 1080, '50']);
   console.log(`Verified MP4: ${video.codec_name} ${video.width}x${video.height}, ${video.nb_frames} frames, `
     + `${samples.length} progress samples over ${((Date.now() - started) / 1000).toFixed(1)}s.`);
 } finally {

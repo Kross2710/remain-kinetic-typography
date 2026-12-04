@@ -100,11 +100,13 @@ try {
     samples.push(locateInk(ff(['-f','image2pipe','-i','-','-vf','scale=160:90,format=rgb24','-f','rawvideo','-'],png)));
   }
   assert.equal(await motion(),after);
-  await page.getByRole('combobox',{name:/Phạm vi xuất/}).selectOption('range');
-  await page.getByLabel('Bắt đầu (giây)').fill('0.9666666667');
-  await page.getByLabel('Kết thúc (giây)').fill('1.0333333333');
-  const download=page.waitForEvent('download',{timeout:100_000});
   await btn('Xuất MP4').click();
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  await exportDialog.getByRole('combobox',{name:/Phạm vi xuất/}).selectOption('range');
+  await exportDialog.getByLabel('Bắt đầu (giây)').fill('0.9666666667');
+  await exportDialog.getByLabel('Kết thúc (giây)').fill('1.0333333333');
+  const download=page.waitForEvent('download',{timeout:100_000});
+  await exportDialog.getByRole('button',{name:'Xuất MP4',exact:true}).click();
   const file=await (await download).path();
   const raw=ff(['-i',file,'-vf','scale=160:90,format=rgb24','-an','-f','rawvideo','-']);
   const stride=160*90*3;

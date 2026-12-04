@@ -73,6 +73,7 @@ try {
   assert.equal(await exportButton.isEnabled(),true);
   const exported=page.waitForEvent('download',{timeout:120_000});
   await exportButton.click();
+  await page.getByRole('dialog',{name:'Thiết lập xuất video'}).getByRole('button',{name:'Xuất MP4',exact:true}).click();
   const mp4=await (await exported).path();
   const {streams}=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',mp4]));
   assert.deepEqual(streams.map(s=>s.codec_name),['h264','aac']);

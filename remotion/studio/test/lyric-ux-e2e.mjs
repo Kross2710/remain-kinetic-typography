@@ -68,11 +68,13 @@ try {
   await tab('Hiệu ứng').click();
   await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('classic');
   await tab('Project').click();
-  await page.getByRole('combobox',{name:/Phạm vi xuất/}).selectOption('range');
-  await page.getByLabel('Bắt đầu (giây)').fill('9.9666666667');
-  await page.getByLabel('Kết thúc (giây)').fill('10.0333333333');
-  const exported=page.waitForEvent('download',{timeout:90000});
   await button('Xuất MP4').click();
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  await exportDialog.getByRole('combobox',{name:/Phạm vi xuất/}).selectOption('range');
+  await exportDialog.getByLabel('Bắt đầu (giây)').fill('9.9666666667');
+  await exportDialog.getByLabel('Kết thúc (giây)').fill('10.0333333333');
+  const exported=page.waitForEvent('download',{timeout:90000});
+  await exportDialog.getByRole('button',{name:'Xuất MP4',exact:true}).click();
   const mp4=await (await exported).path();
   const rgb=execFileSync('ffmpeg',['-v','error','-i',mp4,'-vf','crop=608:1080:656:0,scale=180:320,format=rgb24','-an','-f','rawvideo','-']);
   const stride=180*320*3;

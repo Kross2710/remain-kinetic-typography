@@ -49,7 +49,7 @@ try{
   const panel=page.getByRole('group',{name:'Hiệu ứng dùng chung'});
   const checkboxes=panel.getByRole('checkbox');
   assert.equal(await checkboxes.count(),5);
-  assert.equal(await checkboxes.and(page.locator(':checked')).count(),0);
+  assert.equal(await panel.getByRole('checkbox',{checked:true}).count(),0);
   for(const option of await checkboxes.all())await option.check();
   await seek(9);
   assert.equal(await current.getAttribute('data-shared-entry'),'true');
@@ -58,12 +58,12 @@ try{
   assert.ok(fill>0 && fill<1,'Partial fill in the second grapheme');
   await preset.selectOption('aurora');
   assert.equal(await current.getAttribute('data-lyric-preset'),'aurora');
-  assert.equal(await checkboxes.and(page.locator(':checked')).count(),5);
+  assert.equal(await panel.getByRole('checkbox',{checked:true}).count(),5);
   await preset.selectOption('web-match');
   await page.frameLocator('iframe[data-web-match]').locator('html[data-web-match-frame]').waitFor();
   assert.equal(await panel.count(),0);
   await preset.selectOption('whisper');
-  assert.equal(await checkboxes.and(page.locator(':checked')).count(),5);
+  assert.equal(await panel.getByRole('checkbox',{checked:true}).count(),5);
   await seek(78);
   assert.equal(await current.getAttribute('data-lyric-preset'),'whisper');
   await scope.selectOption('line');

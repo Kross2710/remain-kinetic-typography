@@ -29,18 +29,21 @@ const parseBody = express.raw({type: () => true, limit: maxBodyBytes, inflate: f
 // too, so every progress line carries this marker.
 const progressPrefix = '#remain-progress#';
 // One bar for the whole job: each stage owns a slice, so the bar never walks
-// backwards when a stage restarts its own 0-100 scale. The render owns 25-85%;
-// the 1080p master pipeline owns the rest, and 100% is reserved for a
-// validated, published file — the bar never reads complete while the master is
-// still being encoded, checked or published.
-const phaseFloor = {upload: 0, prepare: 5, bundle: 5, render: 25, encoding: 25, muxing: 25, upscale: 85, validate: 95, publish: 99, done: 100};
-const phaseSpan = {prepare: 0, bundle: 20, render: 60, encoding: 60, muxing: 60, upscale: 10, validate: 4, publish: 1};
+// backwards when a stage restarts its own 0-100 scale. prepare owns 3-15% (fed
+// by FFmpeg -progress), render/encoding/muxing own 25-85%, and the 1080p master
+// pipeline owns 85-100% — reserving 100% for a validated, published file.
+const phaseFloor = {upload: 0, prepare: 3, bundle: 15, render: 25, encoding: 25, muxing: 25, upscale: 85, validate: 95, publish: 99, done: 100};
+const phaseSpan = {prepare: 12, bundle: 10, render: 60, encoding: 60, muxing: 60, upscale: 10, validate: 4, publish: 1};
 // A finished MP4 waits in the job directory until it is downloaded, or this long
 // passes. The host keeps /tmp on tmpfs, so an abandoned video must not linger.
 const jobOutputTtlMs = 30 * 60_000;
 // A finished, failed or cancelled job stays readable for a short while, because
 // a client that was reloading needs to learn how its render ended.
 const jobRecordGraceMs = 60_000;
+// A download that is open but makes no progress for this long is treated as
+// stalled and the MP4 is released, instead of waiting for the full TTL. A slow
+// but progressing client keeps resetting the timer while reading.
+const downloadInactivityTimeoutMs = 10 * 1000;
 // A POST holds the single render slot from the moment it arrives, while it is
 // still reading the body. This placeholder is what a second tab sees.
 const acceptingUpload = 'accepting-upload';
@@ -182,7 +185,25 @@ function sendFile(res, filename) {
   });
 }
 
-async function normalizeAudio(audio, project, workspace, signal) {
+export function mediaProgress(seconds, onProgress) {
+  let lastPercent = -1;
+  return (line) => {
+    line = line.trimEnd();
+    // FFmpeg emits both out_time fields in microseconds, including out_time_ms.
+    const clock = /^out_time_(?:us|ms)=(\d+)$/.exec(line);
+    const timestamp = /^timestamp=(\d+(?:\.\d+)?)$/.exec(line);
+    const elapsed = clock ? Number(clock[1]) / 1e6 : Number(timestamp?.[1]);
+    if (!Number.isFinite(elapsed)) return;
+    const ratio = seconds > 0 ? Math.min(1, elapsed / seconds) : 0;
+    const percent = Math.round(ratio * 100);
+    if (percent > lastPercent) {
+      lastPercent = percent;
+      onProgress(ratio);
+    }
+  };
+}
+
+async function normalizeAudio(audio, project, workspace, signal, onProgress) {
   if (audio.size === 0) throw new RequestError(422, 'The audio file is empty.');
   const source = join(workspace, 'audio-upload');
   const target = join(workspace, 'audio.wav');
@@ -191,13 +212,17 @@ async function normalizeAudio(audio, project, workspace, signal) {
   try {
     // Ignore uploaded filenames and MIME types. Only decode local media formats,
     // then serve a known WAV instead of giving Chromium the uploaded bytes.
+    // ffmpeg's -progress writes the output clock to stdout; map it onto the
+    // prepare slice so the bar advances while the audio is being re-encoded.
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror',
       '-abort_on', 'empty_output', '-protocol_whitelist', 'file',
       '-format_whitelist', 'wav,mp3,mov,ogg,flac,aac,matroska,aiff',
       '-threads', '1', '-i', source, '-map', '0:a:0', '-map_metadata', '-1',
-      '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', target,
-    ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds)});
+      '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
+      '-progress', 'pipe:1', target,
+    ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds),
+      onStdoutLine: onProgress ? mediaProgress(seconds, onProgress) : undefined});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Audio preparation timed out.');
@@ -437,7 +462,7 @@ const trackStorageError = () => new RequestError(413,
 const videoPrepTimeout = () => new RequestError(504, 'Video preparation timed out.');
 const videoPrepTimeMs = seconds => Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds);
 
-async function normalizeVideo(video, project, workspace, signal, track) {
+async function normalizeVideo(video, project, workspace, signal, {track, onProgress} = {}) {
   if (video.size === 0) throw new RequestError(422, 'The video file is empty.');
   const isTrack = track !== undefined;
   const name = isTrack ? `source-${randomUUID()}` : 'video';
@@ -471,8 +496,9 @@ async function normalizeVideo(video, project, workspace, signal, track) {
       '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-threads:v', '2',
       '-maxrate', '4M', '-bufsize', '8M', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
       ...(isTrack ? ['-movflags', '+delay_moov+frag_keyframe+default_base_moof', '-frag_duration', '1000000',
-        '-f', 'mp4', 'pipe:1'] : ['-movflags', '+faststart', target]),
-    ], {workspace, signal, timeoutMs, writeOutput});
+        '-f', 'mp4', 'pipe:1'] : ['-movflags', '+faststart', ...(onProgress ? ['-progress', 'pipe:1'] : []), target]),
+    ], {workspace, signal, timeoutMs, writeOutput,
+      onStdoutLine: !isTrack && onProgress ? mediaProgress(seconds, onProgress) : undefined});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT' || error instanceof RequestError) throw error;
     if (error.code === 'JOB_TIMEOUT') throw videoPrepTimeout();
@@ -589,16 +615,23 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       });
     };
     try {
+      const mediaCount = Number(Boolean(audio)) + Number(Boolean(video)) + clipAssets.size;
+      let preparedCount = 0;
       const prepare = async (kind, file, normalize, track) => {
         if (!file) return null;
-        const path = await normalize(file, project, job.dir, job.controller.signal, track);
+        const reportMedia = (ratio) => report({phase: 'prepare', progress: (preparedCount + ratio) / mediaCount});
+        const path = track
+          ? await normalize(file, project, job.dir, job.controller.signal, {track})
+          : await normalize(file, project, job.dir, job.controller.signal, reportMedia);
+        reportMedia(1);
+        preparedCount++;
         const id = randomUUID();
         assets.set(id, {kind, path});
         return `http://${host}:${localPort}/api/internal/${kind}/${id}`;
       };
-      if (audio || video || clipAssets.size) report({phase: 'prepare'});
+      if (mediaCount) report({phase: 'prepare', progress: 0});
       const audioSrc = await prepare('audio', audio, normalizeAudio);
-      const videoSrc = await prepare('video', video, normalizeVideo);
+      const videoSrc = await prepare('video', video, (file, proj, ws, sig, onProgress) => normalizeVideo(file, proj, ws, sig, {onProgress}));
       const clipUrls = [];
       const budget = {remaining: trackStorageBytes, deadline: performance.now() + videoPrepTimeMs(sourcePrepFrames / FPS)};
       for (const [id, {file, endFrame}] of clipAssets) {
@@ -679,12 +712,41 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
     if (job.status !== 'done') return res.status(409).json({error: 'That render has no finished video yet.'});
+    // Pause the TTL while streaming so a slow download can't be truncated by
+    // expiry mid-stream: disposeJob removes the file the response is sending.
+    if (job.timer) { clearTimeout(job.timer); job.timer = null; }
+    let inactivityTimer;
     try {
       res.type('mp4').attachment('remain-studio.mp4');
+      // A stalled connection (open but not consuming) would otherwise keep the
+      // MP4 until the TTL: the file stream pauses on backpressure, so the
+      // inactivity timer is the only thing that releases it. Reset the timer on
+      // every chunk flushed to the client; a slow but progressing client keeps
+      // it alive, while a stalled one lets it fire and tear the connection down.
+      let lastActivity = Date.now();
+      inactivityTimer = setInterval(() => {
+        if (Date.now() - lastActivity > downloadInactivityTimeoutMs) {
+          console.error('Studio video download stalled; releasing the file.');
+          clearInterval(inactivityTimer);
+          if (!res.destroyed) res.destroy();
+        }
+      }, 1_000);
+      inactivityTimer.unref?.();
+      const write = res.write.bind(res);
+      const end = res.end.bind(res);
+      res.write = (...args) => { lastActivity = Date.now(); return write(...args); };
+      res.end = (...args) => { lastActivity = Date.now(); return end(...args); };
+      res.on('drain', () => { lastActivity = Date.now(); });
       await sendFile(res, job.outputLocation);
+      clearInterval(inactivityTimer);
       await disposeJob(job);
     } catch (error) {
+      clearInterval(inactivityTimer);
       console.error('Studio video download failed:', error);
+      // The MP4 is still on disk, so keep the job alive on the TTL and let the
+      // client retry; only a partial send needs to tear the connection down.
+      job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
+      job.timer.unref?.();
       if (res.headersSent) res.destroy();
       else res.sendStatus(404);
     }
