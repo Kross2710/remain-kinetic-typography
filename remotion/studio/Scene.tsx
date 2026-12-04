@@ -144,6 +144,8 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   const songCues=useMemo(()=>project.cues.some(cue=>cue.attachment) ? project.cues.filter(cue=>!cue.attachment) : project.cues,[project.cues]);
   const explicitSongTiming=useMemo(()=>songCues.some(cue=>cue.timing),[songCues]);
   const flow=resolveMotion(project.effect).flow;
+  const cinematicLines=useMemo(()=>new Set(songCues.flatMap((cue,index)=>
+    opacityOnlyPreset((cue.effect ?? project.effect)?.preset)?[index]:[])),[songCues,project.effect]);
   const timedFlow=useMemo(():TimedFlowRow[] | undefined=>explicitSongTiming && flow
     ? lyricBlocks(songCues,undefined,project.durationInFrames).map(({index,startFrame,endFrame})=>
       ({index,startFrame,endFrame,offsetFrames:songCues[index].timing?.offsetFrames ?? 0}))
@@ -163,7 +165,8 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
   const projectWhisper=project.effect?.preset==='whisper';
   const whisper=projectWhisper;
   const scale=Math.min(width,height);
-  const pinActive=flow&&Boolean(cue?.perspective);
+  const cinematicLine=cinematicLines.has(line);
+  const pinActive=flow&&(cinematicLine||Boolean(cue?.perspective));
   const stack=!explicitSongTiming&&!flow&&whisper&&cue?whisperStack(songCues,line,frame,fps):[];
   const sizeBase=scale*.105;
   const duration=project.durationInFrames/fps;
@@ -214,7 +217,7 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
       // Fade presets now fade out within their own window (handled by the
       // current cue), so they must not be rendered as outgoing lines again —
       // that would re-fade a line that is already fully gone.
-      if(pastEffect.fade===true)continue;
+      if(pastEffect.fade===true||cinematicLines.has(i))continue;
       // Legacy aurora keeps a .9s exit after the cue ends.
       const exitDur=.9;
       if(age>=exitDur)break;
@@ -236,9 +239,14 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
     {implicitBackground && whisper && <WhisperAtmosphere frame={frame} time={t}/>}
     {background}
     {project.showSections && <SongChrome sections={project.sections ?? []} time={t} duration={duration} scale={scale}/>}
-    {flow && cue ? <SharedLyricFlow cues={songCues} line={line} frame={frame} fps={fps} height={height} timedRows={timedFlow} draw={(index,time,past)=>
-      // A pinned line still takes up its original row for history measurements.
-      pinActive&&!past ? <div aria-hidden style={{display:'grid',placeItems:'center',visibility:'hidden'}}>{draw(index,time,0)}</div> : draw(index,time,past?0:undefined)}/> :
+    {flow && cue ? <SharedLyricFlow cues={songCues} line={line} frame={frame} fps={fps} height={height} timedRows={timedFlow} cinematicLines={cinematicLines}
+      draw={(index,time,past)=>{
+        // The current cinematic cue marks the transition for legacy history.
+        // Its text lives only in the full-canvas grid, outside the scrolling column.
+        if(cinematicLine&&!past)return null;
+        // A perspective-pinned legacy line keeps its measured flow row.
+        return pinActive&&!past ? <div aria-hidden style={{display:'grid',placeItems:'center',visibility:'hidden'}}>{draw(index,time,0)}</div> : draw(index,time,past?0:undefined);
+      }}/> :
     <div style={lyricGrid}>
       {outgoing.map(({index,lastTime,motion})=>{
         const past=songCues[index];
@@ -247,7 +255,7 @@ export function Scene({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyri
           ? <WhisperPast key={past.start} scale={scale} pose={{rise:motion*.09,scale:1-motion*.09,opacity:1-motion,blur:motion*4}}>{draw(index,lastTime,0)}</WhisperPast>
           : draw(index,lastTime,motion);
       })}
-      {stack.map(({index,time,pose})=><WhisperPast key={songCues[index].start} pose={pose} scale={scale}>{draw(index,time,0)}</WhisperPast>)}
+      {stack.filter(({index})=>!cinematicLines.has(index)).map(({index,time,pose})=><WhisperPast key={songCues[index].start} pose={pose} scale={scale}>{draw(index,time,0)}</WhisperPast>)}
       {cue && draw(line,timedSong?.time ?? t)}
     </div>}
     {pinActive && <div style={lyricGrid}>{draw(line,timedSong?.time ?? t)}</div>}
