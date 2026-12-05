@@ -53,14 +53,31 @@ const probeTimeoutMs = 15_000;
 // The upscale is a full 1080p re-encode, so a fixed four-minute deadline
 // rejects healthy long exports (a two-hour project is 216,000 frames and would
 // need 900 fps to fit). The deadline scales with the frame count under the same
-// 12-hour cap as the render; a subprocess that makes no progress at all is cut
-// earlier by the stall detector.
+// 12-hour cap as the render. A subprocess that never emits its first meaningful
+// progress is cut at the startup boundary, and one that goes silent after
+// reporting progress is cut by the stall detector.
 export const upscaleTimeMs = (frames) => Math.min(12 * 60 * 60_000, 4 * 60_000 + 10_000 * frames / FPS);
 export const validateTimeMs = (frames) => Math.min(12 * 60 * 60_000, 1 * 60_000 + 30_000 * frames / FPS);
 // A subprocess that has reported progress and then goes silent for this long
 // is stalled, not slow. FFmpeg reports at most every second, so this is an
 // order of magnitude past the normal cadence.
 const upscaleStallMs = 60 * 1000;
+// Task 05: one cumulative ceiling across every export phase (preparation,
+// rendering, upscaling and validation). Accounting starts at job acceptance
+// and phase transitions never reset it; the deadline is measured with a
+// monotonic clock. Publication is the single exception: once the publication
+// claim has been taken the watchdog stands down, so a committed master is
+// never converted into a failure.
+export const wholeJobBudgetMs = 12 * 60 * 60_000;
+// Startup budgets: the maximum time an applicable subprocess may run before
+// emitting its first meaningful progress. Only subprocesses with a
+// machine-readable progress signal are supervised; ffprobe and track-clip
+// preparation keep their bounded hard deadline alone. The values are generous
+// on purpose — the Linux staging gate calibrates them against real exports.
+export const mediaStartupTimeoutMs = 10 * 1000;
+export const upscaleStartupTimeoutMs = 30 * 1000;
+export const renderStartupTimeoutMs = 90 * 1000;
+const mediaStallMs = 60 * 1000;
 const frameCountSlack = 1;
 const durationSlackSeconds = 2 / FPS;
 const aacPaddingSeconds = 0.08;
@@ -203,6 +220,26 @@ export function mediaProgress(seconds, onProgress) {
   };
 }
 
+// Task 05: a watchdog signal for FFmpeg -progress clock lines. The timestamp
+// only refreshes when the clock actually advances, so repeated identical
+// out_time values (a stuck encoder) cannot extend the stall window.
+export function mediaProgressSignal() {
+  let lastClock = -1;
+  let lastProgressAt = -1;
+  return {
+    line(line) {
+      const match = /^out_time_(?:us|ms)=(\d+)$/.exec(line.trimEnd());
+      if (!match) return;
+      const clock = Number(match[1]);
+      if (clock > lastClock) {
+        lastClock = clock;
+        lastProgressAt = Date.now();
+      }
+    },
+    at: () => lastProgressAt,
+  };
+}
+
 async function normalizeAudio(audio, project, workspace, signal, onProgress) {
   if (audio.size === 0) throw new RequestError(422, 'The audio file is empty.');
   const source = join(workspace, 'audio-upload');
@@ -213,7 +250,10 @@ async function normalizeAudio(audio, project, workspace, signal, onProgress) {
     // Ignore uploaded filenames and MIME types. Only decode local media formats,
     // then serve a known WAV instead of giving Chromium the uploaded bytes.
     // ffmpeg's -progress writes the output clock to stdout; map it onto the
-    // prepare slice so the bar advances while the audio is being re-encoded.
+    // prepare slice so the bar advances while the audio is being re-encoded,
+    // and feed the same clock to the startup/stall watchdog.
+    const progressSignal = onProgress ? mediaProgressSignal() : null;
+    const clockMapper = progressSignal ? mediaProgress(seconds, onProgress) : null;
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror',
       '-abort_on', 'empty_output', '-protocol_whitelist', 'file',
@@ -222,7 +262,12 @@ async function normalizeAudio(audio, project, workspace, signal, onProgress) {
       '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
       '-progress', 'pipe:1', target,
     ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds),
-      onStdoutLine: onProgress ? mediaProgress(seconds, onProgress) : undefined});
+      ...(progressSignal ? {
+        startupTimeoutMs: mediaStartupTimeoutMs,
+        stallMs: mediaStallMs,
+        lastProgressAt: progressSignal.at,
+        onStdoutLine: (line) => { progressSignal.line(line); clockMapper(line); },
+      } : {})});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Audio preparation timed out.');
@@ -454,7 +499,13 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       '-movflags', '+faststart', output,
       '-progress', 'pipe:1',
     ], {workspace, signal, timeoutMs: hooks.upscaleTimeoutMs ?? upscaleTimeMs(totalFrames ?? 0),
-      onStdoutLine, stallMs: hooks.stallMs ?? upscaleStallMs, lastProgressAt: () => lastFrameAt});
+      onStdoutLine, stallMs: hooks.stallMs ?? upscaleStallMs, lastProgressAt: () => lastFrameAt,
+      // Without a known frame count the parser never advances, so neither the
+      // startup nor the stall watchdog can distinguish slow from stuck; the
+      // phase hard deadline bounds that case alone.
+      ...(totalFrames != null
+        ? {startupTimeoutMs: hooks.upscaleStartupTimeoutMs ?? upscaleStartupTimeoutMs}
+        : {})});
     // Validation has no meaningful per-frame progress, so the bar holds at the
     // start of its slice while it runs; the phase name carries the status.
     report({phase: 'validate', progress: 0, renderedFrames: null, totalFrames: null, etaMs: null});
@@ -501,7 +552,7 @@ export function mediaEndSeconds(project) {
 const trackStorageError = () => new RequestError(413,
   'Prepared video clips exceed the storage limit. Try shorter source clips.');
 const videoPrepTimeout = () => new RequestError(504, 'Video preparation timed out.');
-const videoPrepTimeMs = seconds => Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds);
+export const videoPrepTimeMs = (seconds) => Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds);
 
 async function normalizeVideo(video, project, workspace, signal, {track, onProgress} = {}) {
   if (video.size === 0) throw new RequestError(422, 'The video file is empty.');
@@ -524,6 +575,11 @@ async function normalizeVideo(video, project, workspace, signal, {track, onProgr
         yield chunk;
       }
     }, createWriteStream(target, {flags: 'wx'}), {signal}) : undefined;
+    // Track clips stream as fragmented MP4 with no -progress output, so only
+    // the non-track preparation gets the startup/stall watchdog; track clips
+    // keep their bounded hard deadline alone.
+    const progressSignal = !isTrack && onProgress ? mediaProgressSignal() : null;
+    const clockMapper = progressSignal ? mediaProgress(seconds, onProgress) : null;
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file', '-format_whitelist', 'mov,matroska',
@@ -539,7 +595,12 @@ async function normalizeVideo(video, project, workspace, signal, {track, onProgr
       ...(isTrack ? ['-movflags', '+delay_moov+frag_keyframe+default_base_moof', '-frag_duration', '1000000',
         '-f', 'mp4', 'pipe:1'] : ['-movflags', '+faststart', ...(onProgress ? ['-progress', 'pipe:1'] : []), target]),
     ], {workspace, signal, timeoutMs, writeOutput,
-      onStdoutLine: !isTrack && onProgress ? mediaProgress(seconds, onProgress) : undefined});
+      ...(progressSignal ? {
+        startupTimeoutMs: mediaStartupTimeoutMs,
+        stallMs: mediaStallMs,
+        lastProgressAt: progressSignal.at,
+        onStdoutLine: (line) => { progressSignal.line(line); clockMapper(line); },
+      } : {})});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT' || error instanceof RequestError) throw error;
     if (error.code === 'JOB_TIMEOUT') throw videoPrepTimeout();
@@ -554,11 +615,13 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   bindHost = process.env.STUDIO_BIND ?? host, lanHost = process.env.STUDIO_LAN_HOST,
   tailHost = process.env.STUDIO_TAILSCALE_HOST, render = runRenderer,
   staticRoot = dist, dev = false, outputTtlMs = Number(process.env.STUDIO_RENDER_TTL_MS ?? jobOutputTtlMs),
-  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}, cleanupJob = null} = {}) {
+  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}, cleanupJob = null,
+  jobBudgetMs = wholeJobBudgetMs} = {}) {
   if (!Number.isSafeInteger(trackStorageBytes) || trackStorageBytes <= 0 || trackStorageBytes > maxTrackStorageBytes) {
     throw Error('trackStorageBytes must be a positive integer within the track storage limit.');
   }
   if (!Number.isFinite(outputTtlMs) || outputTtlMs < 0) throw Error('outputTtlMs must be a non-negative number.');
+  if (!Number.isFinite(jobBudgetMs) || jobBudgetMs <= 0) throw Error('jobBudgetMs must be a positive number.');
   const scoped = bindHost === 'interfaces';
   if (bindHost !== host && bindHost !== '0.0.0.0' && !scoped) throw Error('STUDIO_BIND must be 127.0.0.1, 0.0.0.0, or interfaces.');
   if (scoped && dev) throw Error('Scoped interfaces require a production Studio build.');
@@ -650,6 +713,21 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   const runJob = async (job, {project, audio, video, clipAssets, sourcePrepFrames, gpu, localPort}) => {
     const assets = new Map();
     media = assets;
+    // Task 05: the cumulative whole-job ceiling. job.budgetDeadlineMs is set
+    // at job acceptance (the POST that created the job) from a monotonic
+    // clock; every phase shares the one deadline and transitions never reset
+    // it. Once the publication claim is taken the watchdog stands down, so a
+    // committed master is never converted into a failure. The abort reason is
+    // a RequestError, so the failure keeps its 504 contract and settles as
+    // 'failed', never as a user cancellation.
+    const budgetTimeout = new RequestError(504, 'The export exceeded the whole-job time budget.');
+    let budgetExpired = false;
+    const budgetTimer = setTimeout(() => {
+      if (job.publishing) return;
+      budgetExpired = true;
+      job.controller.abort(budgetTimeout);
+    }, Math.max(0, job.budgetDeadlineMs - performance.now()));
+    budgetTimer.unref?.();
     const report = (update) => {
       if (job.status !== 'running') return;
       const ratio = Math.min(1, Math.max(0, update.progress ?? job.progress));
@@ -740,7 +818,11 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();
     } catch (error) {
-      const cancelled = job.controller.signal.aborted && !job.publishing;
+      // A budget expiry is a timeout, not a user cancellation: it keeps the
+      // 'failed' status and its own error contract even though the signal was
+      // aborted. The failure-finalization guard still closes cancellation
+      // acceptance before cleanup starts.
+      const cancelled = job.controller.signal.aborted && !job.publishing && !budgetExpired;
       if (!cancelled && !(error instanceof RequestError)) console.error('Studio render failed:', error);
       // The outcome is decided now; close cancellation acceptance before
       // awaiting cleanup so a late cancel can't flip the job to `cancelled`
@@ -756,6 +838,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       }
       retireJob(job);
     } finally {
+      // The watchdog belongs to this job alone: clearing it here guarantees no
+      // timer outlives the job or can affect a later render on the same slot.
+      clearTimeout(budgetTimer);
       media = undefined;
       if (running === job.id) running = null;
     }
@@ -906,6 +991,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     }
     const job = {id: randomUUID(), status: 'running', phase: 'upload', progress: 0,
       renderedFrames: 0, totalFrames: null, etaMs: null, createdAtMs: Date.now(),
+      // Monotonic whole-job deadline anchored at job acceptance; internal,
+      // never surfaced by jobView.
+      budgetDeadlineMs: performance.now() + jobBudgetMs,
       finishedAtMs: null, error: null, dir, outputLocation: join(dir, 'clip.mp4'),
       controller: new AbortController(), timer: null, finalizing: false, downloadClaimed: false};
     jobs.set(job.id, job);
@@ -995,9 +1083,20 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : inputProps.project.durationInFrames;
   // Chromium and the encoder can be much slower than playback on low-power hosts.
   const timeoutMs = Math.min(12 * 60 * 60_000, 5 * 60_000 + 10_000 * frames / FPS);
+  // Task 05: startup detection only. The worker's progress is throttled to
+  // integer-percent changes, so on long renders the gap between events can
+  // legitimately exceed any safe stall window; the phase hard deadline and
+  // the whole-job budget bound the rest of the render.
+  let lastProgressAt = -1;
+  const onProgressLine = (update) => {
+    lastProgressAt = Date.now();
+    report(update);
+  };
   try {
     await runProcess(process.execPath, [serverFile, '--render-worker', workspace, jobPath, outputLocation], {
-      workspace, signal, timeoutMs, onProgressLine: report,
+      workspace, signal, timeoutMs, onProgressLine,
+      startupTimeoutMs: renderStartupTimeoutMs,
+      lastProgressAt: () => lastProgressAt,
     });
   } catch (error) {
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video rendering timed out.');
@@ -1005,7 +1104,7 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   }
 }
 
-export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false, onStdoutLine, stallMs, lastProgressAt}) {
+export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false, onStdoutLine, stallMs, startupTimeoutMs, lastProgressAt}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
@@ -1054,18 +1153,38 @@ export function runProcess(command, args, {workspace, signal, timeoutMs, onProgr
       }
     };
     const abort = () => stop(signal.reason);
-    const timer = setTimeout(() => stop(Object.assign(new Error('Studio subprocess timed out'), {code: 'JOB_TIMEOUT'})), timeoutMs);
-    // Progress-based stall detection: once a subprocess has reported progress,
-    // silence for longer than stallMs means it is stuck rather than slow. The
-    // deadline above still applies to processes that never report anything.
+    const timer = setTimeout(() => stop(Object.assign(new Error('Studio subprocess timed out'),
+      {code: 'JOB_TIMEOUT', timeoutKind: 'deadline'})), timeoutMs);
+    // Task 05: startup and ongoing stall detection, armed only when the caller
+    // supplies a meaningful progress signal. A subprocess that never emits its
+    // first meaningful progress is cut at the startup boundary instead of
+    // surviving to the hard deadline; one that goes silent after reporting is
+    // cut by the stall window. Callers refresh the signal only on strictly
+    // increasing progress, so repeated identical counters cannot extend the
+    // deadline. Processes without a progress signal (probes, track streaming)
+    // keep the bounded hard deadline alone. The poll interval tracks the
+    // shorter of the two windows; stop() and the close handler clear every
+    // timer, so none can affect a later subprocess.
+    const startupArmed = startupTimeoutMs != null && lastProgressAt != null;
+    const stallArmed = stallMs != null && lastProgressAt != null;
     let stallTimer;
-    if (stallMs != null && lastProgressAt) {
+    if (startupArmed || stallArmed) {
+      const startedAt = Date.now();
+      const shortest = Math.min(startupArmed ? startupTimeoutMs : Infinity, stallArmed ? stallMs : Infinity);
       stallTimer = setInterval(() => {
+        const now = Date.now();
         const at = lastProgressAt();
-        if (at >= 0 && Date.now() - at >= stallMs) {
-          stop(Object.assign(new Error('Studio subprocess stalled'), {code: 'JOB_TIMEOUT'}));
+        if (startupArmed && at < 0) {
+          if (now - startedAt >= startupTimeoutMs) {
+            stop(Object.assign(new Error('Studio subprocess stalled before its first progress'),
+              {code: 'JOB_TIMEOUT', timeoutKind: 'startup'}));
+          }
+          return;
         }
-      }, 1000);
+        if (stallArmed && at >= 0 && now - at >= stallMs) {
+          stop(Object.assign(new Error('Studio subprocess stalled'), {code: 'JOB_TIMEOUT', timeoutKind: 'stall'}));
+        }
+      }, Math.min(1000, Math.max(5, Math.floor(shortest / 4))));
       stallTimer.unref?.();
     }
     signal.addEventListener('abort', abort, {once: true});
