@@ -29,7 +29,7 @@ const wide = {width: 1280, height: 720};
 async function ffmpeg(args) {
   await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
 }
-async function encode(path, {size = '320x180', frames = 3, pix = 'yuv420p', range, audio = false, codec = 'libx264', vf, color = '0x101010', source} = {}) {
+async function encode(path, {size = '320x180', frames = 3, pix = 'yuv420p', range, audio = false, acodec = 'aac', codec = 'libx264', vf, color = '0x101010', source} = {}) {
   await ffmpeg([
     '-f', 'lavfi', '-i', source ?? `color=c=${color}:size=${size}:rate=30`,
     ...(audio ? ['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${frames / 30}`] : []),
@@ -39,7 +39,7 @@ async function encode(path, {size = '320x180', frames = 3, pix = 'yuv420p', rang
     ...(range === 'tv'
       ? ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
       : range ? ['-color_range', range] : []),
-    ...(audio ? ['-c:a', 'aac', '-b:a', '256k', '-ac', '2', '-ar', '48000', '-shortest'] : []),
+    ...(audio ? ['-c:a', acodec, '-b:a', '256k', '-ac', '2', '-ar', '48000', '-shortest'] : []),
     path,
   ]);
 }
@@ -97,13 +97,19 @@ async function studio(t, options = {}) {
   const {address, port} = server.address();
   return `http://${address}:${port}`;
 }
-function form(value = project) {
+function form(value = project, audio, video) {
   const data = new FormData();
   data.set('project', JSON.stringify(value));
+  if (audio) data.set('audio', audio, 'soundtrack.wav');
+  if (video) data.set('video', video, 'source.mp4');
   return data;
 }
-async function startJob(base, value = project) {
-  const response = await fetch(`${base}/api/render`, {method: 'POST', body: form(value)});
+async function startJob(base, value = project, files = {}) {
+  const data = form(value, files.audio, files.video);
+  for (const [mediaId, blob] of Object.entries(files.clips ?? {})) {
+    data.set(`clip-${mediaId}`, blob, `${mediaId}.mkv`);
+  }
+  const response = await fetch(`${base}/api/render`, {method: 'POST', body: data});
   assert.equal(response.status, 202, await response.clone().text());
   return (await response.json()).jobId;
 }
@@ -147,7 +153,11 @@ function hold(stageName) {
   };
 }
 async function writeNative(job) {
-  await encode(job.outputLocation, {frames: job.inputProps.project.durationInFrames});
+  // frameRange is a sibling of inputProps in the render input (see runJob).
+  const {frameRange} = job;
+  const {project} = job.inputProps;
+  const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : project.durationInFrames;
+  await encode(job.outputLocation, {frames});
 }
 
 test('accepted cancellation never publishes, at each lifecycle gate', async (t) => {
@@ -697,4 +707,205 @@ test('an interrupted full GET retains the export for a subsequent retry', async 
   const retry = await waitForDownload(base, jobId, 200);
   await retry.text(); // complete the retry (consumes the export)
   await waitForGone(base, jobId);
+});
+
+// --- Task 04: expected-audio validation ---------------------------------------
+// The composition — not the renderer's output — decides whether an export must
+// contain audio. A native render that silently drops required audio must fail
+// the job before publication; an intentionally silent export must still publish.
+
+// Synthetic fixtures only (no personal media): a 440 Hz tone soundtrack WAV and
+// color-bar video/clip sources, all generated with ffmpeg. They are written to
+// seekable temp files first: piping WAV/MP4 to stdout produces headers the
+// server's strict decoder rejects (unknown RIFF size, unseekable moov).
+async function wavBlob(seconds = 0.1) {
+  const dir = await mkdtemp(join(tmpdir(), 'remain-audio-fixture-'));
+  try {
+    const file = join(dir, 'soundtrack.wav');
+    await ffmpeg([
+      '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${seconds}`,
+      '-c:a', 'pcm_s16le', file,
+    ]);
+    return new Blob([await readFile(file)], {type: 'audio/wav'});
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+}
+async function mediaBlob({container = 'mp4', size = '640x360', frames = 3, withAudio = false} = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'remain-media-fixture-'));
+  try {
+    const file = join(dir, `source.${container === 'mp4' ? 'mp4' : 'mkv'}`);
+    await ffmpeg([
+      '-f', 'lavfi', '-i', `color=red:size=${size}:rate=30`,
+      ...(withAudio ? ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'] : []),
+      '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      ...(withAudio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000', '-shortest'] : []),
+      '-f', container, file,
+    ]);
+    return new Blob([await readFile(file)], {type: container === 'mp4' ? 'video/mp4' : 'video/x-matroska'});
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+}
+// The real renderer mixes every active audio source into one stream; the mocks
+// below stand in for that by writing a native file with (or without) audio.
+const writeNativeWith = (audioOpts = {}) => async (job) => {
+  const {frameRange} = job;
+  const {project} = job.inputProps;
+  const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : project.durationInFrames;
+  await encode(job.outputLocation, {frames, ...audioOpts});
+};
+const writeNativeAudio = writeNativeWith({audio: true});
+const writeNativeMp3 = writeNativeWith({audio: true, acodec: 'mp3'});
+const trackClip = (id, mediaId, frames, {muted = false} = {}) => ({
+  id, mediaId, name: mediaId, sourceFrames: frames, inFrame: 0, outFrame: frames, muted,
+});
+const trackProject = (clips, extra = {}) => ({
+  width: 1280, height: 720,
+  durationInFrames: clips.reduce((total, clip) => total + clip.outFrame - clip.inFrame, 0),
+  cues: [{text: 'Hello', start: 0, words: [{text: 'Hello', start: 0}]}],
+  videoTrack: clips,
+  ...extra,
+});
+// Downloads the published master and returns its ffprobe JSON.
+async function probeMaster(t, base, jobId) {
+  const response = await waitForDownload(base, jobId, 200);
+  const dir = await mkdtemp(join(tmpdir(), 'remain-expected-audio-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const file = join(dir, 'master.mp4');
+  await writeFile(file, Buffer.from(await response.arrayBuffer()));
+  return probe(file);
+}
+
+test('a soundtrack export rejects a native render that omits the required audio', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  const jobId = await startJob(base, project, {audio: await wavBlob()});
+  const job = await waitFor(base, jobId, 'failed');
+  assert.match(job.error, /missing the expected audio/i);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+  assert.ok(await waitForSlot(base));
+});
+
+test('a soundtrack export publishes a master that keeps the required audio in sync', async (t) => {
+  const base = await studio(t, {render: writeNativeAudio});
+  const jobId = await startJob(base, project, {audio: await wavBlob()});
+  const job = await waitFor(base, jobId, 'done');
+  assert.equal(job.status, 'done');
+  const info = await probeMaster(t, base, jobId);
+  const video = info.streams.find((s) => s.codec_type === 'video');
+  const audio = info.streams.find((s) => s.codec_type === 'audio');
+  assert.equal(video.codec_name, 'h264');
+  assert.equal(`${video.width}x${video.height}`, '1920x1080');
+  assert.ok(audio, 'the published master must contain the required audio');
+  assert.equal(audio.codec_name, 'aac');
+  const videoDuration = Number(video.duration);
+  const audioDuration = Number(audio.duration);
+  assert.ok(audioDuration + 2 / 30 >= videoDuration, 'the audio must not end before the video');
+  assert.ok(audioDuration <= videoDuration + 0.08, 'the AAC padding tolerance is preserved');
+});
+
+test('an intentionally silent project publishes a valid silent master', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  const jobId = await startJob(base);
+  const job = await waitFor(base, jobId, 'done');
+  assert.equal(job.status, 'done');
+  const info = await probeMaster(t, base, jobId);
+  assert.equal(info.streams.filter((s) => s.codec_type === 'audio').length, 0, 'a silent export must stay silent');
+  const video = info.streams.find((s) => s.codec_type === 'video');
+  assert.equal(video.codec_name, 'h264');
+  assert.equal(`${video.width}x${video.height}`, '1920x1080');
+});
+
+test('a muted track clip with source audio does not require audio in the native render', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  const value = trackProject([trackClip('c1', 'm1', 30, {muted: true})]);
+  const jobId = await startJob(base, value, {
+    clips: {m1: await mediaBlob({container: 'matroska', frames: 30, withAudio: true})},
+  });
+  const job = await waitFor(base, jobId, 'done');
+  assert.equal(job.status, 'done');
+});
+
+test('an unmuted track clip with source audio rejects a silent native render', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  const value = trackProject([trackClip('c1', 'm1', 30)]);
+  const jobId = await startJob(base, value, {
+    clips: {m1: await mediaBlob({container: 'matroska', frames: 30, withAudio: true})},
+  });
+  const job = await waitFor(base, jobId, 'failed');
+  assert.match(job.error, /missing the expected audio/i);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+});
+
+test('a selected range that excludes the audio clip exports silently', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  // Clip m1 (audio) spans [0,30); clip m2 (silent) spans [30,60). The range
+  // selects only m2, and m1 merely touches the range start (end-exclusive).
+  const value = trackProject(
+    [trackClip('c1', 'm1', 30), trackClip('c2', 'm2', 30)],
+    {renderRange: {startFrame: 30, endFrame: 60}},
+  );
+  const jobId = await startJob(base, value, {clips: {
+    m1: await mediaBlob({container: 'matroska', frames: 30, withAudio: true}),
+    m2: await mediaBlob({container: 'matroska', frames: 30}),
+  }});
+  const job = await waitFor(base, jobId, 'done');
+  assert.equal(job.status, 'done');
+});
+
+test('a legacy video with source audio rejects a silent native render', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  const jobId = await startJob(base, project, {video: await mediaBlob({withAudio: true})});
+  const job = await waitFor(base, jobId, 'failed');
+  assert.match(job.error, /missing the expected audio/i);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+});
+
+test('mixed audio keeps the required audio through the upscale', async (t) => {
+  const base = await studio(t, {render: writeNativeAudio});
+  const jobId = await startJob(base, project, {
+    audio: await wavBlob(),
+    video: await mediaBlob({withAudio: true}),
+  });
+  const job = await waitFor(base, jobId, 'done');
+  assert.equal(job.status, 'done');
+  const info = await probeMaster(t, base, jobId);
+  const audio = info.streams.find((s) => s.codec_type === 'audio');
+  assert.ok(audio, 'a mixed export must keep audio');
+  assert.equal(audio.codec_name, 'aac');
+});
+
+test('a master that loses the required audio is rejected and never published', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'remain-lost-audio-'));
+  const silentMaster = join(dir, 'silent-master.mp4');
+  await encode(silentMaster, {size: '1920x1080', range: 'tv', frames: 3});
+  const bad = await readFile(silentMaster);
+  let native;
+  const base = await studio(t, {
+    render: async (job) => {
+      await writeNativeAudio(job);
+      native = await readFile(job.outputLocation);
+    },
+    masterHooks: {onStage: async (stage, ctx) => {
+      if (stage !== 'validate') return;
+      assert.deepEqual(await readFile(ctx.input), native); // the native still has audio
+      await writeFile(ctx.output, bad); // the candidate master loses it
+    }},
+  });
+  const jobId = await startJob(base, project, {audio: await wavBlob()});
+  const job = await waitFor(base, jobId, 'failed');
+  assert.match(job.error, /AAC/i);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+  await rm(dir, {recursive: true, force: true});
+});
+
+test('non-AAC native audio is re-encoded to AAC in the published master', async (t) => {
+  const base = await studio(t, {render: writeNativeMp3});
+  const jobId = await startJob(base, project, {audio: await wavBlob()});
+  const job = await waitFor(base, jobId, 'done');
+  assert.equal(job.status, 'done');
+  const info = await probeMaster(t, base, jobId);
+  const audio = info.streams.find((s) => s.codec_type === 'audio');
+  assert.ok(audio);
+  assert.equal(audio.codec_name, 'aac', 'the master must carry AAC after re-encode');
 });

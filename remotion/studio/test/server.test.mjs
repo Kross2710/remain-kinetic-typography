@@ -43,9 +43,34 @@ async function makeMockMp4(frames = 30) {
   mockMp4s.set(frames, bytes);
   return bytes;
 }
+// The real renderer mixes the soundtrack into the native output, so a mock
+// render that receives an audioSrc must emit an audio stream too — a silent
+// native output for a soundtrack composition misrepresents the contract.
+const mockMp4WithAudios = new Map();
+async function makeMockMp4WithAudio(frames = 30) {
+  const cached = mockMp4WithAudios.get(frames);
+  if (cached) return cached;
+  const tmp = join(tmpdir(), `studio-mock-audio-${randomUUID()}.mp4`);
+  await exec('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', `color=red:size=320x180:rate=30`,
+    '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000`,
+    '-frames:v', String(frames), '-t', String(frames / 30),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+    '-f', 'mp4', tmp,
+  ]);
+  const bytes = await readFile(tmp);
+  await rm(tmp, {force: true});
+  mockMp4WithAudios.set(frames, bytes);
+  return bytes;
+}
 const render = async ({outputLocation, frameRange, inputProps}) => {
   const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : inputProps?.project?.durationInFrames ?? 30;
-  await writeFile(outputLocation, await makeMockMp4(frames));
+  const bytes = inputProps?.audioSrc
+    ? await makeMockMp4WithAudio(frames)
+    : await makeMockMp4(frames);
+  await writeFile(outputLocation, bytes);
 };
 
 async function studio(t, options = {}) {

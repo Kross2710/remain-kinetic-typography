@@ -11,7 +11,7 @@ import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import express from 'express';
 import {FPS, MAX_SECONDS, clipCues, validateProject} from './project.mjs';
-import {videoTrackFrames} from './video-track.mjs';
+import {clipSpans, videoTrackFrames} from './video-track.mjs';
 const host = '127.0.0.1';
 const serverFile = fileURLToPath(import.meta.url);
 const renderEntry = fileURLToPath(new URL('./render-entry.tsx', import.meta.url));
@@ -288,6 +288,38 @@ export async function probeAudioCodec(file, options = {}) {
   return stdout.trim();
 }
 
+// Whether the requested composition requires audio, derived from the validated
+// export inputs and the effective selected range — never from the renderer's
+// output. Mirrors the renderer's actual semantics (Scene.tsx, components/
+// VideoTrack.tsx): a soundtrack is always played and trimmed to the selected
+// range; the legacy video plays unmuted only without a soundtrack and only if
+// its normalized file carries an audio stream; a track clip contributes audio
+// only when unmuted, its source was uploaded, and its end-exclusive span
+// meaningfully overlaps the selected range. An existing stream of silence is
+// still an audio stream — presence is decided by codec, never by loudness.
+// Probe failures propagate so the caller can fail loudly instead of guessing.
+export async function expectedExportAudio(project, sources = {}, options = {}) {
+  if (sources.audioPath) return true;
+  const {videoPath, clipPaths = []} = sources;
+  const probe = {signal: options.signal, timeoutMs: options.probeTimeoutMs ?? probeTimeoutMs};
+  if (videoPath && await probeAudioCodec(videoPath, probe)) return true;
+  const clips = project.videoTrack ?? [];
+  if (!clips.length) return false;
+  const start = project.renderRange?.startFrame ?? 0;
+  const end = project.renderRange?.endFrame ?? project.durationInFrames;
+  const paths = new Map(clipPaths);
+  for (const clip of clipSpans(clips)) {
+    // useVideoTrack drops clips without a resolved source; muted clips render
+    // silently; a span that only touches the range boundary renders no frames.
+    if (clip.muted) continue;
+    const path = paths.get(clip.mediaId);
+    if (!path) continue;
+    if (clip.endFrame <= start || clip.startFrame >= end) continue;
+    if (await probeAudioCodec(path, probe)) return true;
+  }
+  return false;
+}
+
 // A fresh master must match the render contract before it replaces clip.mp4.
 // Missing counts and rational rates are read explicitly; dimensions alone are
 // not treated as proof.
@@ -362,6 +394,13 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
     await stage('probe-audio', context);
     signal.throwIfAborted();
     const audioCodec = await probeAudioCodec(input, {signal, timeoutMs: hooks.probeTimeoutMs ?? probeTimeoutMs});
+    // The composition — not this output — decides whether audio is required.
+    // A native render that drops required audio must fail before anything is
+    // encoded or published; it can never redefine a required-audio export as
+    // an intentionally silent one.
+    if (job?.expectedAudio === true && !audioCodec) {
+      throw new RequestError(422, 'The rendered video is missing the expected audio.');
+    }
     const audioArgs = audioCodec === 'aac'
       ? ['-c:a', 'copy']
       : audioCodec
@@ -425,7 +464,9 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       fps: FPS,
       frames: job?.expectedFrames,
       duration: job?.expectedFrames != null ? job.expectedFrames / FPS : undefined,
-      audio: Boolean(audioCodec),
+      // Required audio must survive the upscale; when the composition needs no
+      // audio, the output's own streams stay authoritative (legacy behavior).
+      audio: job?.expectedAudio === true || Boolean(audioCodec),
     }, {signal, timeoutMs: hooks.validateTimeoutMs ?? validateTimeMs(totalFrames ?? 0)});
     await stage('before-publish', context);
     signal.throwIfAborted();
@@ -636,15 +677,34 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         preparedCount++;
         const id = randomUUID();
         assets.set(id, {kind, path});
-        return `http://${host}:${localPort}/api/internal/${kind}/${id}`;
+        return {url: `http://${host}:${localPort}/api/internal/${kind}/${id}`, path};
       };
       if (mediaCount) report({phase: 'prepare', progress: 0});
-      const audioSrc = await prepare('audio', audio, normalizeAudio);
-      const videoSrc = await prepare('video', video, (file, proj, ws, sig, onProgress) => normalizeVideo(file, proj, ws, sig, {onProgress}));
+      const audioPrepared = await prepare('audio', audio, normalizeAudio);
+      const audioSrc = audioPrepared?.url ?? null;
+      const videoPrepared = await prepare('video', video, (file, proj, ws, sig, onProgress) => normalizeVideo(file, proj, ws, sig, {onProgress}));
+      const videoSrc = videoPrepared?.url ?? null;
       const clipUrls = [];
+      const clipPaths = [];
       const budget = {remaining: trackStorageBytes, deadline: performance.now() + videoPrepTimeMs(sourcePrepFrames / FPS)};
       for (const [id, {file, endFrame}] of clipAssets) {
-        clipUrls.push([id, await prepare('video', file, normalizeVideo, {endFrame, budget})]);
+        const preparedClip = await prepare('video', file, normalizeVideo, {endFrame, budget});
+        clipUrls.push([id, preparedClip.url]);
+        clipPaths.push([id, preparedClip.path]);
+      }
+      // The requested composition — not the renderer's output — decides whether
+      // the export must contain audio. Derived from the validated export inputs
+      // and the effective selected range before the native render exists, so a
+      // faulty native output can never redefine the contract.
+      try {
+        job.expectedAudio = await expectedExportAudio(project, {
+          audioPath: audioPrepared?.path,
+          videoPath: videoPrepared?.path,
+          clipPaths,
+        }, {signal: job.controller.signal, probeTimeoutMs});
+      } catch (error) {
+        if (job.controller.signal.aborted || error?.name === 'AbortError' || error?.code === 'ENOENT') throw error;
+        throw new RequestError(422, 'The uploaded media audio could not be inspected.');
       }
       const range = project.renderRange;
       job.expectedFrames = range ? range.endFrame - range.startFrame : project.durationInFrames;
