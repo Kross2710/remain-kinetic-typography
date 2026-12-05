@@ -17,6 +17,14 @@ import {promisify} from 'node:util';
 import {runProcess, upscaleTimeMs, validateTimeMs} from '../server.mjs';
 import {FPS} from '../project.mjs';
 
+// Express's sendFile (via the `send` package) rejects any path containing a
+// hidden segment by default (dotfiles: 'ignore'). Render job directories are
+// created under os.tmpdir(); when the ambient temp dir is hidden (e.g. a
+// ~/.hermes cache), every export download returns 404 regardless of the
+// single-use lifecycle. Pin TMPDIR to a controlled, non-hidden directory so the
+// download tests are deterministic across environments.
+process.env.TMPDIR = await mkdtemp('/tmp/remain-studio-p3-');
+
 const exec = promisify(execFile);
 
 const project = (frames = 30) => ({

@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createWriteStream} from 'node:fs';
-import {mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {BlockList, Server as NetServer} from 'node:net';
 import {networkInterfaces, tmpdir} from 'node:os';
@@ -728,6 +728,27 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
     if (job.status !== 'done') return res.status(409).json({error: 'That render has no finished video yet.'});
+    // HEAD only inspects the export: it never claims, streams, or disposes it,
+    // so it cannot consume the single download nor disturb an active one.
+    if (req.method === 'HEAD') {
+      let size = 0;
+      try { size = (await stat(job.outputLocation)).size; } catch { /* export gone */ }
+      res.type('mp4').attachment('remain-studio.mp4').set('Content-Length', String(size));
+      res.end();
+      return;
+    }
+    // Range downloads are unsupported and must not consume the export: reject
+    // before claiming so an ordinary full GET can still fetch the complete file.
+    if (req.headers.range) {
+      let size = 0;
+      try { size = (await stat(job.outputLocation)).size; } catch { /* export gone */ }
+      return res.status(416).set('Content-Range', `bytes */${size}`).end();
+    }
+    // Claim the export synchronously, before any async file work or streaming. A
+    // second full GET while the claim is held is rejected, so the file stream can
+    // never be started by two requests at once.
+    if (job.downloadClaimed) return res.status(409).json({error: 'Another download is in progress.'});
+    job.downloadClaimed = true;
     // Pause the TTL while streaming so a slow download can't be truncated by
     // expiry mid-stream: disposeJob removes the file the response is sending.
     if (job.timer) { clearTimeout(job.timer); job.timer = null; }
@@ -753,14 +774,27 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       res.write = (...args) => { lastActivity = Date.now(); return write(...args); };
       res.end = (...args) => { lastActivity = Date.now(); return end(...args); };
       res.on('drain', () => { lastActivity = Date.now(); });
-      await sendFile(res, job.outputLocation);
+      // Stream directly (not via the sendFile helper) so the callback distinguishes
+      // a completed transfer (no error) from an interruption/failure (error, e.g.
+      // ECONNABORTED). The helper resolves on res.close for both, so it cannot tell
+      // an interrupted download apart from a successful one.
+      await new Promise((resolve, reject) => {
+        res.sendFile(job.outputLocation, {acceptRanges: false, cacheControl: false}, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
       clearInterval(inactivityTimer);
+      // The full response finished server-side: that is the success boundary. The
+      // export is consumed exactly once (disposeJob removes the job and its file).
       await disposeJob(job);
     } catch (error) {
       clearInterval(inactivityTimer);
       console.error('Studio video download failed:', error);
-      // The MP4 is still on disk, so keep the job alive on the TTL and let the
-      // client retry; only a partial send needs to tear the connection down.
+      // The MP4 is still on disk: keep the job alive on the TTL and let the
+      // client retry. Release the claim once the stream has stopped so the export
+      // can be downloaded again.
+      job.downloadClaimed = false;
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();
       if (res.headersSent) res.destroy();
@@ -813,7 +847,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const job = {id: randomUUID(), status: 'running', phase: 'upload', progress: 0,
       renderedFrames: 0, totalFrames: null, etaMs: null, createdAtMs: Date.now(),
       finishedAtMs: null, error: null, dir, outputLocation: join(dir, 'clip.mp4'),
-      controller: new AbortController(), timer: null, finalizing: false};
+      controller: new AbortController(), timer: null, finalizing: false, downloadClaimed: false};
     jobs.set(job.id, job);
     // The placeholder becomes the real job before any other request can race for it.
     running = job.id;

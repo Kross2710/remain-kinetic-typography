@@ -2,13 +2,22 @@
 // before an atomic rename. Run from remotion/: node --test studio/test/master.test.mjs
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
+import http from 'node:http';
 import {once} from 'node:events';
-import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {chmod, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import test from 'node:test';
 import {assertIs1080Master, probeAudioCodec} from '../server.mjs';
+
+// Express's sendFile (via the `send` package) rejects any path containing a
+// hidden segment by default (dotfiles: 'ignore'). Render job directories are
+// created under os.tmpdir(); when the ambient temp dir is hidden (e.g. a
+// ~/.hermes cache), every export download returns 404 regardless of the
+// single-use lifecycle. Pin TMPDIR to a controlled, non-hidden directory so the
+// download tests are deterministic across environments.
+process.env.TMPDIR = await mkdtemp('/tmp/remain-studio-download-');
 
 const exec = promisify(execFile);
 const project = {
@@ -110,8 +119,11 @@ async function waitForSlot(base) {
   }
   assert.fail('The render slot was not released');
 }
-async function waitFor(base, jobId, status) {
-  for (let attempt = 0; attempt < 250; attempt++) {
+// The default budget (~5s) suits small fixtures. Heavier fixtures pass an
+// explicit maxAttempts: render+upscale time scales with frame count and
+// inflates further under parallel test load.
+async function waitFor(base, jobId, status, maxAttempts = 250) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const job = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
     if (job.status === status) return job;
     if (job.status !== 'running') assert.fail(`Job settled as ${job.status}: ${job.error ?? ''}`);
@@ -524,4 +536,165 @@ test('full-range to limited-range color fidelity across luminance, saturated col
   } finally {
     await rm(dir, {recursive: true, force: true});
   }
+});
+
+// ---- Task 03 / R4.5: atomic single-use download lifecycle ----
+// A finished export may be downloaded by exactly one full GET at a time. HEAD and
+// Range requests only inspect it, and an interrupted download keeps it available
+// for a retry. The fixture below is intentionally large (300 frames of testsrc2,
+// ~4.6MB) so the server is guaranteed to be mid-stream (backpressured) before the
+// client finishes reading — a small file would be fully buffered and the "in
+// flight" assertions below would not hold.
+const bigProject = {
+  width: 1280, height: 720, durationInFrames: 300,
+  cues: [{text: 'Hello', start: 0, words: [{text: 'Hello', start: 0}]}],
+};
+// A 300-frame render plus the 1080p upscale outlasts waitFor's default ~5s
+// budget once parallel test load slows ffmpeg, so the download tests below
+// allow 1500 × 20ms = 30s for the job to reach done.
+const BIG_JOB_WAIT_ATTEMPTS = 1500;
+async function writeBig(job) {
+  await encode(job.outputLocation, {
+    size: '320x180',
+    frames: job.inputProps.project.durationInFrames,
+    source: 'testsrc2=rate=30',
+  });
+}
+// Poll the download endpoint until it reports the expected status. A 404 while
+// waiting for 200 means the export was disposed — the failure mode this guards.
+async function waitForDownload(base, jobId, expectedStatus, maxAttempts = 100) {
+  const url = `${base}/api/render/jobs/${jobId}/file`;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const response = await fetch(url);
+    if (response.status === expectedStatus) return response;
+    await response.text(); // drain so the connection is released
+    if (response.status === 404 && expectedStatus === 200) {
+      assert.fail('Export was disposed (404) while waiting for a successful download');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail(`Download never returned status ${expectedStatus}`);
+}
+// Poll the download endpoint until the export is consumed (404).
+async function waitForGone(base, jobId, maxAttempts = 100) {
+  const url = `${base}/api/render/jobs/${jobId}/file`;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const response = await fetch(url);
+    if (response.status === 404) return;
+    await response.text(); // drain any in-progress stream
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail('The export was not consumed after the download completed');
+}
+
+test('a full GET claims the export: a concurrent full GET is rejected, and the export is consumed once the first finishes', async (t) => {
+  const base = await studio(t, {render: writeBig});
+  const jobId = await startJob(base, bigProject);
+  await waitFor(base, jobId, 'done', BIG_JOB_WAIT_ATTEMPTS);
+  const url = `${base}/api/render/jobs/${jobId}/file`;
+
+  const first = await fetch(url);
+  assert.equal(first.status, 200, 'first full GET should stream the export');
+  const second = await fetch(url);
+  assert.equal(second.status, 409, 'a concurrent full GET must be rejected while the first holds the claim');
+  assert.ok(second.headers.get('content-type')?.startsWith('application/json'), 'the concurrent rejection must be a JSON error');
+  await second.text();
+
+  await first.text(); // complete the first download (server-side success boundary)
+  await waitForGone(base, jobId);
+});
+
+test('HEAD returns export metadata without claiming, streaming, or consuming the export', async (t) => {
+  let outputPath;
+  const base = await studio(t, {
+    render: async (job) => {
+      outputPath = job.outputLocation;
+      await writeNative(job);
+    },
+  });
+  const jobId = await startJob(base);
+  await waitFor(base, jobId, 'done');
+  // The render callback's output is upscaled to the deliverable after it
+  // returns, so measure the export once the job has finished.
+  const fileSize = (await stat(outputPath)).size;
+  const url = `${base}/api/render/jobs/${jobId}/file`;
+
+  const head = await fetch(url, {method: 'HEAD'});
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-type'), 'video/mp4');
+  assert.equal(head.headers.get('content-disposition'), 'attachment; filename=remain-studio.mp4');
+  assert.equal(head.headers.get('content-length'), String(fileSize));
+  assert.equal(head.headers.get('accept-ranges'), null, 'Range downloads are unsupported');
+
+  // A full GET must still work after HEAD (the export was not consumed).
+  const get = await fetch(url);
+  assert.equal(get.status, 200);
+  await get.text();
+  await waitForGone(base, jobId);
+});
+
+test('Range requests are rejected with 416 without consuming the export', async (t) => {
+  const base = await studio(t, {render: writeNative});
+  const jobId = await startJob(base);
+  await waitFor(base, jobId, 'done');
+  const url = `${base}/api/render/jobs/${jobId}/file`;
+
+  const ranged = await fetch(url, {headers: {Range: 'bytes=0-63'}});
+  assert.equal(ranged.status, 416, 'Range requests are unsupported');
+  await ranged.text();
+
+  // A plain full GET must still work (the export was not consumed).
+  const get = await fetch(url);
+  assert.equal(get.status, 200);
+  await get.text();
+  await waitForGone(base, jobId);
+});
+
+test('the export is consumed only after a full GET completes, not when streaming starts', async (t) => {
+  const base = await studio(t, {render: writeBig});
+  const jobId = await startJob(base, bigProject);
+  await waitFor(base, jobId, 'done', BIG_JOB_WAIT_ATTEMPTS);
+  const url = `${base}/api/render/jobs/${jobId}/file`;
+
+  const get = await fetch(url);
+  assert.equal(get.status, 200);
+  const reader = get.body.getReader();
+  await reader.read(); // streaming has started; the server is mid-stream now
+
+  // While the download is in flight, the export must not be consumed yet.
+  const inFlight = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(inFlight.status, 'done', 'the job is still present while the download is in flight');
+
+  // The reader owns the body, so drain it to the end to complete the download.
+  for (;;) {
+    const {done} = await reader.read();
+    if (done) break;
+  }
+  await waitForGone(base, jobId);
+});
+
+test('an interrupted full GET retains the export for a subsequent retry', async (t) => {
+  const base = await studio(t, {render: writeBig});
+  const jobId = await startJob(base, bigProject);
+  await waitFor(base, jobId, 'done', BIG_JOB_WAIT_ATTEMPTS);
+  const url = new URL(`${base}/api/render/jobs/${jobId}/file`);
+
+  // Start a full GET, read some bytes, then destroy the socket to interrupt it.
+  const request = http.get(url, (res) => {
+    let received = 0;
+    res.on('data', (chunk) => {
+      received += chunk.length;
+      if (received >= 100_000) res.socket.destroy();
+    });
+    res.on('error', () => {}); // swallow the disconnect error
+  });
+  await new Promise((resolve, reject) => {
+    request.on('response', resolve);
+    request.on('error', reject);
+  });
+
+  // The server must release the claim once the stream stops, so a retry succeeds.
+  const retry = await waitForDownload(base, jobId, 200);
+  await retry.text(); // complete the retry (consumes the export)
+  await waitForGone(base, jobId);
 });
