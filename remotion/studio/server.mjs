@@ -365,14 +365,67 @@ export async function expectedExportAudio(project, sources = {}, options = {}) {
   return false;
 }
 
+// The strict master metadata contract (R4.3, Round 5B Task 06). The final
+// deliverable must DECLARE its geometry and color explicitly — ffprobe's JSON
+// omits a stream field entirely when the container/bitstream carries no value,
+// and an omitted field is NOT evidence of square pixels or BT.709. Pure
+// function: it validates one ffprobe video-stream object and throws a 422
+// RequestError naming the failed requirement. The container, codec, dimension,
+// pixel-format, range, rate, count, duration and audio checks stay in
+// assertIs1080Master, which runs this helper when `strict` is set.
+//
+// ACTIVATION POINT (Task 07): production exports are NOT validated with this
+// contract yet. On current FFmpeg generations the upscale's -color_primaries
+// and -color_trc options do not reach the x264 VUI, so real masters signal
+// bt709 matrix only (or, on the production defect, an sRGB transfer) and every
+// current export would be rejected. Task 07 must correct the conversion AND
+// the signaling, then pass `strict: true` at the assertIs1080Master call in
+// upscaleClip. Do not weaken this contract to accommodate the interim defect.
+export function assertStrictMasterMetadata(video) {
+  const sar = video?.sample_aspect_ratio;
+  if (sar == null || sar === 'N/A' || sar === '') {
+    throw new RequestError(422, 'The upscaled video has no explicit sample aspect ratio; square pixels must be declared.');
+  }
+  const parts = String(sar).trim().replace('/', ':').split(':');
+  if (parts.length !== 2 || !parts.every((part) => /^\d+$/.test(part))) {
+    throw new RequestError(422, `The upscaled video has a malformed sample aspect ratio (${sar}).`);
+  }
+  const [num, den] = parts.map(Number);
+  if (num === 0 || den === 0) {
+    throw new RequestError(422, 'The upscaled video has an unspecified sample aspect ratio; square pixels must be declared.');
+  }
+  if (num !== den) {
+    throw new RequestError(422, 'The upscaled video does not have square pixels.');
+  }
+  const colorFields = [
+    ['color_space', 'color matrix'],
+    ['color_primaries', 'color primaries'],
+    ['color_transfer', 'transfer characteristic'],
+  ];
+  for (const [field, label] of colorFields) {
+    const value = video?.[field];
+    if (value == null || value === 'N/A' || value === '') {
+      throw new RequestError(422, `The upscaled video is missing its ${label}; the master contract requires bt709.`);
+    }
+    if (value === 'unknown') {
+      throw new RequestError(422, `The upscaled video has an unknown ${label}; the master contract requires bt709.`);
+    }
+    if (value !== 'bt709') {
+      throw new RequestError(422, `The upscaled video has the wrong ${label} (${value}); the master contract requires bt709.`);
+    }
+  }
+}
+
 // A fresh master must match the render contract before it replaces clip.mp4.
 // Missing counts and rational rates are read explicitly; dimensions alone are
-// not treated as proof.
+// not treated as proof. With `strict: true` the full color and geometry
+// metadata contract (assertStrictMasterMetadata) is enforced on top; see that
+// helper's comment for the Task 07 activation point.
 export async function assertIs1080Master(file, expected = {}, options = {}) {
   options.signal?.throwIfAborted();
   const parsed = await readProbe(file, [
     '-count_frames', '-show_entries',
-    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
+    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
     '-of', 'json',
   ], {signal: options.signal, timeoutMs: options.timeoutMs ?? validateTimeMs(expected.frames ?? 0)});
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
@@ -387,9 +440,16 @@ export async function assertIs1080Master(file, expected = {}, options = {}) {
   if (video.pix_fmt !== 'yuv420p' || video.color_range !== 'tv') {
     throw new RequestError(422, 'The upscaled video is not limited-range yuv420p.');
   }
-  const sar = video.sample_aspect_ratio;
-  if (sar != null && sar !== 'N/A' && sar !== '1:1' && sar !== '1/1') {
-    throw new RequestError(422, 'The upscaled video does not have square pixels.');
+  if (options.strict === true) {
+    // Strict mode replaces the lenient SAR check below: it rejects missing,
+    // unspecified and malformed SAR as well as non-square ratios, and adds the
+    // bt709 matrix/primaries/transfer requirements.
+    assertStrictMasterMetadata(video);
+  } else {
+    const sar = video.sample_aspect_ratio;
+    if (sar != null && sar !== 'N/A' && sar !== '1:1' && sar !== '1/1') {
+      throw new RequestError(422, 'The upscaled video does not have square pixels.');
+    }
   }
   if (!String(parsed.format?.format_name ?? '').split(',').includes('mp4')) {
     throw new RequestError(422, 'The upscaled video is not an MP4.');
@@ -511,6 +571,12 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
     report({phase: 'validate', progress: 0, renderedFrames: null, totalFrames: null, etaMs: null});
     await stage('validate', context);
     signal.throwIfAborted();
+    // Task 07 activation point: pass `strict: true` here once the upscale
+    // converts to and signals true BT.709 pixels on every export path. The
+    // strict contract is deliberately inactive today — current masters leave
+    // primaries/transfer unspecified (or signal sRGB on the production defect),
+    // so activating it now would reject every real export. See
+    // assertStrictMasterMetadata's comment; do not add an interim bypass.
     await assertIs1080Master(output, {
       fps: FPS,
       frames: job?.expectedFrames,
