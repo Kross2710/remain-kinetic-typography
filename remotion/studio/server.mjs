@@ -1091,7 +1091,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       // ECONNABORTED). The helper resolves on res.close for both, so it cannot tell
       // an interrupted download apart from a successful one.
       await new Promise((resolve, reject) => {
-        res.sendFile(job.outputLocation, {acceptRanges: false, cacheControl: false}, (error) => {
+        res.sendFile(basename(job.outputLocation), {root: dirname(job.outputLocation), acceptRanges: false, cacheControl: false}, (error) => {
           if (error) reject(error);
           else resolve();
         });

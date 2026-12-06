@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import http from 'node:http';
 import {once} from 'node:events';
-import {chmod, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
@@ -761,6 +761,26 @@ test('an interrupted full GET retains the export for a subsequent retry', async 
   // The server must release the claim once the stream stops, so a retry succeeds.
   const retry = await waitForDownload(base, jobId, 200);
   await retry.text(); // complete the retry (consumes the export)
+  await waitForGone(base, jobId);
+});
+
+test('completed export downloads under a dot-prefixed TMPDIR segment', async (t) => {
+  const previousTmpdir = process.env.TMPDIR;
+  const dotParent = await mkdtemp('/tmp/remain-studio-dotparent-');
+  const dotTmp = join(dotParent, '.dot-tmp');
+  await mkdir(dotTmp, {recursive: true});
+  process.env.TMPDIR = dotTmp;
+  t.after(async () => {
+    process.env.TMPDIR = previousTmpdir;
+    await rm(dotParent, {recursive: true, force: true});
+  });
+  const base = await studio(t, {render: writeNative});
+  const jobId = await startJob(base);
+  await waitFor(base, jobId, 'done');
+  const response = await fetch(`${base}/api/render/jobs/${jobId}/file`);
+  assert.equal(response.status, 200, 'dot-prefixed TMPDIR segments must not cause sendFile 404');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.ok(bytes.length > 0, 'downloaded master must contain MP4 bytes');
   await waitForGone(base, jobId);
 });
 
