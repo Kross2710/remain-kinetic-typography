@@ -35,6 +35,17 @@ test('EFFECT_REGISTRY exposes all categories and deeply freezes metadata', () =>
     diagnosticCodes: ['STAGE_SUPERSEDES_TRAIL'],
   });
   assert.equal(getEffectDefinition('entrance', 'ink-reveal').compatibility.requiresHook, true);
+  assert.deepEqual(getEffectDefinition('entrance', 'ink-reveal').ownedChannels, [
+    'grapheme-opacity',
+    'grapheme-blur',
+  ]);
+  assert.deepEqual(getEffectDefinition('entrance', 'whisper-grapheme').ownedChannels, [
+    'grapheme-opacity',
+    'grapheme-blur',
+  ]);
+  assert.deepEqual(getEffectDefinition('wordAnim', 'karaoke-wipe').ownedChannels, [
+    'grapheme-color',
+  ]);
 
   assert.throws(() => getEffectDefinition('bogus', 'none'), /Danh mục/);
   assert.throws(() => getEffectDefinition('exit', 'aurora-rise'), /không tồn tại/);
@@ -54,6 +65,9 @@ test('createCompleteSlot and buildCompleteSlot hydrate defaults and reject forei
     duration: 0.45,
     stagger: 0,
   });
+
+  const holdDriftDefault = createCompleteSlot('continuous', 'hold-drift');
+  assert.deepEqual(holdDriftDefault, { id: 'hold-drift', amountEm: -0.18 });
 
   const driftDefault = createCompleteSlot('continuous', 'whisper-drift');
   assert.deepEqual(driftDefault, { id: 'whisper-drift', amountEm: -0.16 });

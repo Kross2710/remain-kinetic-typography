@@ -126,7 +126,6 @@ export type ResolveCueResult = {
 
 export type DiffStyleOptions = {
   flowParticipation?: FlowParticipation;
-  hookDisableStyle?: 'null' | 'none';
 };
 
 export declare const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCode>>;

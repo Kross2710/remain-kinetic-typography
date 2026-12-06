@@ -176,7 +176,7 @@ test('isTemplateCustomized detects real changes while ignoring templateId metada
 
   const classicWithExplicitNoneHook = cloneTemplateStyle('classic');
   classicWithExplicitNoneHook.effects.hookEntrance = { id: 'none' };
-  assert.equal(isTemplateCustomized(classicWithExplicitNoneHook), false);
+  assert.equal(isTemplateCustomized(classicWithExplicitNoneHook), true);
 });
 
 test('validateProjectStyle rejects invalid colors, fonts, or out-of-bounds numbers', () => {

@@ -243,8 +243,9 @@ export function resolveSlot(category, projectSlot, overrideSlot) {
 /**
  * Resolves the optional `hookEntrance` slot:
  * - `undefined`: inherits `projectHookSlot` (`undefined` if unconfigured).
- * - `null`: explicitly disabled (`value: undefined, source: 'disabled'`).
- * - `{ id: 'none' }`: explicitly disabled (`value: { id: 'none' }, source: 'disabled'`).
+ * - `null`: removes inherited hook-specific entrance so hook cues fall back to
+ *   `effects.entrance` (`value: undefined, source: 'disabled'`).
+ * - `{ id: 'none' }`: explicitly runs NO entrance on hook cues (`value: { id: 'none' }`).
  * - other `EntranceSlotOverride`: resolves via `resolveSlot('entrance', ...)`.
  */
 export function resolveHookEntrance(projectHookSlot, overrideHookSlot) {
@@ -266,10 +267,10 @@ export function resolveHookEntrance(projectHookSlot, overrideHookSlot) {
     };
   }
   const validOverride = validateSlotOverride('entrance', overrideHookSlot);
-  if (validOverride.id === 'none') {
+  if (validProject === undefined && validOverride.id === 'none') {
     return {
       value: { id: 'none' },
-      source: 'disabled',
+      source: 'replaced',
     };
   }
   return resolveSlot('entrance', validProject ?? { id: 'none' }, validOverride);
@@ -368,7 +369,7 @@ export function resolveCueStyle(projectStyle, cue = {}, context = {}) {
     );
 
     const hookEntranceApplied = Boolean(
-      cue?.hook && resolved.effects.hookEntrance && resolved.effects.hookEntrance.id !== 'none',
+      cue?.hook && resolved.effects.hookEntrance !== undefined,
     );
     const effectiveEntrance = hookEntranceApplied
       ? { ...resolved.effects.hookEntrance }
@@ -434,7 +435,7 @@ export function resolveCueStyle(projectStyle, cue = {}, context = {}) {
   }
 
   const hookEntranceApplied = Boolean(
-    cue?.hook && resolved.effects.hookEntrance && resolved.effects.hookEntrance.id !== 'none',
+    cue?.hook && resolved.effects.hookEntrance !== undefined,
   );
   const effectiveEntrance = hookEntranceApplied
     ? { ...resolved.effects.hookEntrance }
@@ -531,19 +532,17 @@ function diffRegularSlot(projectSlot, targetSlot) {
   return Object.keys(changed).length > 0 ? { id: targetSlot.id, ...changed } : undefined;
 }
 
-function diffHookSlot(projectHook, targetHook, disableStyle) {
-  const projectActive = projectHook && projectHook.id !== 'none' ? projectHook : undefined;
-  const targetActive = targetHook && targetHook.id !== 'none' ? targetHook : undefined;
-  if (!projectActive && !targetActive) {
+function diffHookSlot(projectHook, targetHook) {
+  if (projectHook === undefined && targetHook === undefined) {
     return undefined;
   }
-  if (projectActive && !targetActive) {
-    return disableStyle === 'none' ? { id: 'none' } : null;
+  if (projectHook !== undefined && targetHook === undefined) {
+    return null;
   }
-  if (!projectActive && targetActive) {
-    return { ...targetActive };
+  if (projectHook === undefined && targetHook !== undefined) {
+    return { ...targetHook };
   }
-  return diffRegularSlot(projectActive, targetActive);
+  return diffRegularSlot(projectHook, targetHook);
 }
 
 /**
@@ -587,11 +586,7 @@ export function diffStyleToOverride(projectStyle, targetStyle, options = {}) {
   if (entrance) {
     effects.entrance = entrance;
   }
-  const hookEntrance = diffHookSlot(
-    base.effects.hookEntrance,
-    target.effects.hookEntrance,
-    options.hookDisableStyle,
-  );
+  const hookEntrance = diffHookSlot(base.effects.hookEntrance, target.effects.hookEntrance);
   if (hookEntrance !== undefined) {
     effects.hookEntrance = hookEntrance;
   }

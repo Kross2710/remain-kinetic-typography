@@ -57,7 +57,11 @@ test('resolveHookEntrance handles undefined inheritance vs null and none explici
   });
   assert.deepEqual(resolveHookEntrance(whisperHook, { id: 'none' }), {
     value: { id: 'none' },
-    source: 'disabled',
+    source: 'replaced',
+  });
+  assert.deepEqual(resolveHookEntrance(undefined, { id: 'none' }), {
+    value: { id: 'none' },
+    source: 'replaced',
   });
 });
 
@@ -132,9 +136,16 @@ test('resolveCueStyle handles hookEntrance fallbacks, stage constraints, and dia
     hook: true,
     styleOverride: { effects: { hookEntrance: { id: 'none' } } },
   });
-  assert.equal(hookDisabledNone.ownership.effects.hookEntrance, 'disabled');
-  assert.equal(hookDisabledNone.effective.hookEntranceApplied, false);
-  assert.equal(hookDisabledNone.effective.entrance.id, 'whisper-rise');
+  assert.equal(hookDisabledNone.ownership.effects.hookEntrance, 'replaced');
+  assert.equal(hookDisabledNone.effective.hookEntranceApplied, true);
+  assert.deepEqual(hookDisabledNone.effective.entrance, { id: 'none' });
+
+  const nonHookWithNoneHook = resolveCueStyle(whisper, {
+    hook: false,
+    styleOverride: { effects: { hookEntrance: { id: 'none' } } },
+  });
+  assert.equal(nonHookWithNoneHook.effective.hookEntranceApplied, false);
+  assert.equal(nonHookWithNoneHook.effective.entrance.id, 'whisper-rise');
 
   // Explicit song timing overrides whisper-stack -> single AND supersedes aurora-trail.
   whisper.effects.exit = { id: 'aurora-trail', duration: 0.9 };
@@ -228,6 +239,18 @@ test('diffStyleToOverride and resetOverridePath compute minimal overrides and ro
   // Input must remain unmutated.
   assert.equal(smallDiff.effects.entrance.duration, 1.25);
 
+  // hookEntrance: undefined vs null vs { id: 'none' } diff semantics.
+  const whisperBase = cloneTemplateStyle('whisper');
+  const whisperNoHookSlot = cloneTemplateStyle('whisper');
+  delete whisperNoHookSlot.effects.hookEntrance;
+  assert.equal(diffStyleToOverride(whisperBase, whisperNoHookSlot).effects.hookEntrance, null);
+
+  const whisperExplicitNoneHook = cloneTemplateStyle('whisper');
+  whisperExplicitNoneHook.effects.hookEntrance = { id: 'none' };
+  assert.deepEqual(diffStyleToOverride(whisperBase, whisperExplicitNoneHook).effects.hookEntrance, {
+    id: 'none',
+  });
+
   // Project-only fields are rejected on CueStyleOverride.
   assert.throws(() => validateCueStyleOverride({ stage: { id: 'single' } }), /stage/);
   assert.throws(() => validateCueStyleOverride({ strategy: 'web-match' }), /strategy/);
@@ -240,7 +263,7 @@ test('supports all approved creative compositions, continuous disable, and stric
   classicShared.effects.entrance = { id: 'web-entry' };
   classicShared.effects.hookEntrance = { id: 'ink-reveal' };
   classicShared.effects.wordAnim = { id: 'karaoke-wipe' };
-  classicShared.effects.continuous = { id: 'hold-drift', amountEm: 0.12 };
+  classicShared.effects.continuous = { id: 'hold-drift', amountEm: -0.18 };
 
   const classicHookRes = resolveCueStyle(classicShared, { hook: true });
   assert.equal(classicHookRes.effective.stage, 'lyric-flow');
@@ -248,7 +271,7 @@ test('supports all approved creative compositions, continuous disable, and stric
   assert.equal(classicHookRes.effective.hookEntranceApplied, true);
   assert.equal(classicHookRes.effective.entrance.id, 'ink-reveal');
   assert.equal(classicHookRes.effective.wordAnim.id, 'karaoke-wipe');
-  assert.deepEqual(classicHookRes.effective.continuous, { id: 'hold-drift', amountEm: 0.12 });
+  assert.deepEqual(classicHookRes.effective.continuous, { id: 'hold-drift', amountEm: -0.18 });
   assert.equal(classicHookRes.diagnostics.length, 0);
 
   // Classic Flow with pinned cinematic line (perspective overrides flow column participation).

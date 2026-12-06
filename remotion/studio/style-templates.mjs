@@ -468,13 +468,6 @@ function shallowEqualNormalized(a, b, caseInsensitiveKeys = []) {
   });
 }
 
-function normalizeHookForComparison(hookEntrance) {
-  if (!hookEntrance || hookEntrance.id === 'none') {
-    return undefined;
-  }
-  return hookEntrance;
-}
-
 /**
  * Compares a normalized ProjectStyle (ignoring its `templateId` field) against
  * `STYLE_TEMPLATES[baselineTemplateId]` to drive `"· Đã tùy chỉnh"` indicators.
@@ -509,10 +502,7 @@ export function isTemplateCustomized(projectStyle, baselineTemplateId = projectS
   }
   if (
     !slotsEqual(normalized.effects.entrance, template.effects.entrance) ||
-    !slotsEqual(
-      normalizeHookForComparison(normalized.effects.hookEntrance),
-      normalizeHookForComparison(template.effects.hookEntrance),
-    ) ||
+    !slotsEqual(normalized.effects.hookEntrance, template.effects.hookEntrance) ||
     !slotsEqual(normalized.effects.exit, template.effects.exit) ||
     !slotsEqual(normalized.effects.wordAnim, template.effects.wordAnim) ||
     !slotsEqual(normalized.effects.continuous, template.effects.continuous)
