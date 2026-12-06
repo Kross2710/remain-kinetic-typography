@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PRESETS, validateEffect, validateMotion, resolveMotion} from '../effects.mjs';
+import {PRESETS, validateEffect, validateMotion, resolveMotion, opacityOnlyPreset} from '../effects.mjs';
 import {karaokeFill,holdDrift,lineDrift,webEntry,wordRise,inkFrame,webFlowOffset,webFlowPast} from '../shared-motion.mjs';
 import {parseProjectFile,serializeProject} from '../editor.mjs';
 
@@ -22,6 +22,15 @@ test('motion settings survive project JSON and API validation without changing l
   assert.deepEqual(decoded.cues[0].motion,local);
   assert.deepEqual(decoded.cues[0].effect,PRESETS.classic);
   assert.deepEqual(validateEffect(PRESETS.classic),PRESETS.classic);
+});
+
+test('fade is opt-in and round-trips as true or omitted',()=>{
+  const project={width:720,height:1280,durationInFrames:60,cues:[]};
+  const roundTrip=effect=>parseProjectFile(serializeProject({project:{...project,effect}})).effect;
+  assert.equal(Object.hasOwn(roundTrip(PRESETS.classic),'fade'),false);
+  assert.equal(roundTrip(PRESETS.hk97).fade,true);
+  assert.equal(roundTrip(PRESETS['indie-rnb']).fade,true);
+  assert.throws(()=>roundTrip({...PRESETS.hk97,fade:false}),/hiệu ứng chữ không hợp lệ/i);
 });
 
 test('rejects unknown motion ids, non-booleans, per-line flow',()=>{
@@ -90,6 +99,34 @@ test('drift-only: hold drift is anchored to the base preset default entry',()=>{
   assert.equal(lineDrift(entryEnd,undefined,effect,wordCount),0,'zero while the last word is still entering');
   assert.ok(lineDrift(entryEnd+1,undefined,effect,wordCount)<0,'eases in only after the entry settles');
   assert.equal(lineDrift(0,1.25,effect,wordCount),0,'a shared entry end takes precedence over the default entry');
+});
+
+const none={enter:false,wipe:false,ink:false,drift:false,flow:false};
+const heavyMotion={enter:true,wipe:true,ink:true,drift:true,flow:true};
+const switchPreset=(effect,preset)=>({...PRESETS[preset],motion:effect.motion});
+
+test('cinematic presets ignore inherited and per-cue motion without deleting it',()=>{
+  assert.equal(opacityOnlyPreset('hk97'),true);
+  assert.equal(opacityOnlyPreset('indie-rnb'),true);
+  assert.equal(opacityOnlyPreset('classic'),false);
+  const saved={...PRESETS.classic,motion:{...heavyMotion}};
+  for(const preset of ['hk97','indie-rnb']){
+    const cinematic=switchPreset(saved,preset);
+    assert.deepEqual(cinematic.motion,heavyMotion,'preset switch keeps the saved motion object');
+    assert.deepEqual(validateEffect(cinematic).motion,heavyMotion);
+    const cue={enter:true,wipe:true,ink:true,drift:true};
+    assert.deepEqual(resolveMotion(cinematic,cue),none,'project cinematic preset blocks cue motion');
+    assert.deepEqual(resolveMotion(saved,cue,PRESETS[preset]),none,'a cinematic line override blocks inherited motion');
+    const restored=switchPreset(cinematic,'classic');
+    assert.deepEqual(restored.motion,heavyMotion);
+    assert.deepEqual(resolveMotion(restored),heavyMotion,'switching back to Classic restores every saved motion');
+    assert.deepEqual(resolveMotion(cinematic,{wipe:false},PRESETS.classic),{enter:true,wipe:false,ink:true,drift:true,flow:true},'a legacy line on a cinematic project uses saved motion again');
+  }
+  const project={width:1280,height:720,durationInFrames:90,effect:switchPreset(saved,'hk97'),cues:[{text:'hello world',start:0,words:[{text:'hello',start:0},{text:'world',start:.2}],motion:{enter:true,wipe:true}}]};
+  const decoded=parseProjectFile(serializeProject({project}));
+  assert.deepEqual(decoded.effect.motion,heavyMotion);
+  assert.deepEqual(decoded.cues[0].motion,{enter:true,wipe:true});
+  assert.equal(decoded.effect.preset,'hk97');
 });
 
 test('drift is a recognised text motion that round-trips through the project file',()=>{

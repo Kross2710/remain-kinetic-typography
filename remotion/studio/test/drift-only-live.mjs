@@ -19,7 +19,7 @@ import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
-import {startStudioServer} from '../server.mjs';
+import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-drift-only-'));
 await mkdir(out,{recursive:true});
@@ -122,14 +122,17 @@ try{
     await writeFile(mp4,Buffer.from(await video.arrayBuffer()));
     const {streams}=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,width,height,nb_frames','-of','json',mp4],{encoding:'utf8'}));
     const {width,height}=streams[0];
-    assert.deepEqual({width,height},{width:720,height:1280});
-    const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:4*1024*1024});
+    assert.deepEqual({width,height},{width:1920,height:1080});
+    const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:16*1024*1024});
+    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf',upscaleVideoFilter({fullRange:true}),'-frames:v','1','-threads:v','1',target);
     const rgb=path=>ff('-i',path,'-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-');
     for(const frame of samples){
       const png=join(out,`drift-mp4-${frame}.png`);
       ff('-i',mp4,'-vf',`select=eq(n\\,${frame-mix.renderRange.startFrame})`,'-frames:v','1','-threads:v','1',png);
-      const actual=rgb(png),preview=rgb(join(out,`drift-preview-${frame}.png`));
-      assert.equal(actual.length,720*1280*3);assert.equal(preview.length,actual.length);
+      const preview1080=join(out,`drift-preview-${frame}-1080.png`);
+      upscaleTo1080(join(out,`drift-preview-${frame}.png`),preview1080);
+      const actual=rgb(png),preview=rgb(preview1080);
+      assert.equal(actual.length,1920*1080*3);assert.equal(preview.length,actual.length);
       let error=0;
       for(let i=0;i<actual.length;i++)error+=(actual[i]-preview[i])**2;
       const psnr=10*Math.log10(255**2/(error/actual.length));

@@ -87,7 +87,7 @@ try {
       await tab('Canh từ').click();
       const targetCue=page.getByRole('button',{name:/Tua đến dòng 2: Nhịp/});
       await targetCue.click();
-      assert.equal(await slider.inputValue(),'150');
+      assert.equal(await slider.inputValue(),'156');
       assert.equal(await tab('Canh từ').getAttribute('aria-selected'),'true');
       await page.getByRole('button',{name:/^Nhịp /,pressed:true}).waitFor();
       await page.getByRole('button',{name:'Phát',exact:true}).click();
