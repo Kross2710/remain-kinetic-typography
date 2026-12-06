@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createWriteStream} from 'node:fs';
-import {mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {BlockList, Server as NetServer} from 'node:net';
 import {networkInterfaces, tmpdir} from 'node:os';
@@ -11,7 +11,7 @@ import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import express from 'express';
 import {FPS, MAX_SECONDS, clipCues, validateProject} from './project.mjs';
-import {videoTrackFrames} from './video-track.mjs';
+import {clipSpans, videoTrackFrames} from './video-track.mjs';
 const host = '127.0.0.1';
 const serverFile = fileURLToPath(import.meta.url);
 const renderEntry = fileURLToPath(new URL('./render-entry.tsx', import.meta.url));
@@ -53,14 +53,31 @@ const probeTimeoutMs = 15_000;
 // The upscale is a full 1080p re-encode, so a fixed four-minute deadline
 // rejects healthy long exports (a two-hour project is 216,000 frames and would
 // need 900 fps to fit). The deadline scales with the frame count under the same
-// 12-hour cap as the render; a subprocess that makes no progress at all is cut
-// earlier by the stall detector.
+// 12-hour cap as the render. A subprocess that never emits its first meaningful
+// progress is cut at the startup boundary, and one that goes silent after
+// reporting progress is cut by the stall detector.
 export const upscaleTimeMs = (frames) => Math.min(12 * 60 * 60_000, 4 * 60_000 + 10_000 * frames / FPS);
 export const validateTimeMs = (frames) => Math.min(12 * 60 * 60_000, 1 * 60_000 + 30_000 * frames / FPS);
 // A subprocess that has reported progress and then goes silent for this long
 // is stalled, not slow. FFmpeg reports at most every second, so this is an
 // order of magnitude past the normal cadence.
 const upscaleStallMs = 60 * 1000;
+// Task 05: one cumulative ceiling across every export phase (preparation,
+// rendering, upscaling and validation). Accounting starts at job acceptance
+// and phase transitions never reset it; the deadline is measured with a
+// monotonic clock. Publication is the single exception: once the publication
+// claim has been taken the watchdog stands down, so a committed master is
+// never converted into a failure.
+export const wholeJobBudgetMs = 12 * 60 * 60_000;
+// Startup budgets: the maximum time an applicable subprocess may run before
+// emitting its first meaningful progress. Only subprocesses with a
+// machine-readable progress signal are supervised; ffprobe and track-clip
+// preparation keep their bounded hard deadline alone. The values are generous
+// on purpose — the Linux staging gate calibrates them against real exports.
+export const mediaStartupTimeoutMs = 10 * 1000;
+export const upscaleStartupTimeoutMs = 30 * 1000;
+export const renderStartupTimeoutMs = 90 * 1000;
+const mediaStallMs = 60 * 1000;
 const frameCountSlack = 1;
 const durationSlackSeconds = 2 / FPS;
 const aacPaddingSeconds = 0.08;
@@ -203,6 +220,26 @@ export function mediaProgress(seconds, onProgress) {
   };
 }
 
+// Task 05: a watchdog signal for FFmpeg -progress clock lines. The timestamp
+// only refreshes when the clock actually advances, so repeated identical
+// out_time values (a stuck encoder) cannot extend the stall window.
+export function mediaProgressSignal() {
+  let lastClock = -1;
+  let lastProgressAt = -1;
+  return {
+    line(line) {
+      const match = /^out_time_(?:us|ms)=(\d+)$/.exec(line.trimEnd());
+      if (!match) return;
+      const clock = Number(match[1]);
+      if (clock > lastClock) {
+        lastClock = clock;
+        lastProgressAt = Date.now();
+      }
+    },
+    at: () => lastProgressAt,
+  };
+}
+
 async function normalizeAudio(audio, project, workspace, signal, onProgress) {
   if (audio.size === 0) throw new RequestError(422, 'The audio file is empty.');
   const source = join(workspace, 'audio-upload');
@@ -213,7 +250,10 @@ async function normalizeAudio(audio, project, workspace, signal, onProgress) {
     // Ignore uploaded filenames and MIME types. Only decode local media formats,
     // then serve a known WAV instead of giving Chromium the uploaded bytes.
     // ffmpeg's -progress writes the output clock to stdout; map it onto the
-    // prepare slice so the bar advances while the audio is being re-encoded.
+    // prepare slice so the bar advances while the audio is being re-encoded,
+    // and feed the same clock to the startup/stall watchdog.
+    const progressSignal = onProgress ? mediaProgressSignal() : null;
+    const clockMapper = progressSignal ? mediaProgress(seconds, onProgress) : null;
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror',
       '-abort_on', 'empty_output', '-protocol_whitelist', 'file',
@@ -222,7 +262,12 @@ async function normalizeAudio(audio, project, workspace, signal, onProgress) {
       '-t', String(seconds), '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
       '-progress', 'pipe:1', target,
     ], {workspace, signal, timeoutMs: Math.min(30 * 60_000, 30_000 + 250 * seconds),
-      onStdoutLine: onProgress ? mediaProgress(seconds, onProgress) : undefined});
+      ...(progressSignal ? {
+        startupTimeoutMs: mediaStartupTimeoutMs,
+        stallMs: mediaStallMs,
+        lastProgressAt: progressSignal.at,
+        onStdoutLine: (line) => { progressSignal.line(line); clockMapper(line); },
+      } : {})});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT') throw error;
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Audio preparation timed out.');
@@ -288,14 +333,104 @@ export async function probeAudioCodec(file, options = {}) {
   return stdout.trim();
 }
 
+// Whether the requested composition requires audio, derived from the validated
+// export inputs and the effective selected range — never from the renderer's
+// output. Mirrors the renderer's actual semantics (Scene.tsx, components/
+// VideoTrack.tsx): a soundtrack is always played and trimmed to the selected
+// range; the legacy video plays unmuted only without a soundtrack and only if
+// its normalized file carries an audio stream; a track clip contributes audio
+// only when unmuted, its source was uploaded, and its end-exclusive span
+// meaningfully overlaps the selected range. An existing stream of silence is
+// still an audio stream — presence is decided by codec, never by loudness.
+// Probe failures propagate so the caller can fail loudly instead of guessing.
+export async function expectedExportAudio(project, sources = {}, options = {}) {
+  if (sources.audioPath) return true;
+  const {videoPath, clipPaths = []} = sources;
+  const probe = {signal: options.signal, timeoutMs: options.probeTimeoutMs ?? probeTimeoutMs};
+  if (videoPath && await probeAudioCodec(videoPath, probe)) return true;
+  const clips = project.videoTrack ?? [];
+  if (!clips.length) return false;
+  const start = project.renderRange?.startFrame ?? 0;
+  const end = project.renderRange?.endFrame ?? project.durationInFrames;
+  const paths = new Map(clipPaths);
+  for (const clip of clipSpans(clips)) {
+    // useVideoTrack drops clips without a resolved source; muted clips render
+    // silently; a span that only touches the range boundary renders no frames.
+    if (clip.muted) continue;
+    const path = paths.get(clip.mediaId);
+    if (!path) continue;
+    if (clip.endFrame <= start || clip.startFrame >= end) continue;
+    if (await probeAudioCodec(path, probe)) return true;
+  }
+  return false;
+}
+
+// The strict master metadata contract (R4.3, Round 5B Task 06). The final
+// deliverable must DECLARE its geometry and color explicitly — ffprobe's JSON
+// omits a stream field entirely when the container/bitstream carries no value,
+// and an omitted field is NOT evidence of square pixels or BT.709. Pure
+// function: it validates one ffprobe video-stream object and throws a 422
+// RequestError naming the failed requirement. The container, codec, dimension,
+// pixel-format, range, rate, count, duration and audio checks stay in
+// assertIs1080Master, which runs this helper when `strict` is set.
+//
+// Task 07 activated this contract on every production export (see the
+// `strict: true` argument in upscaleClip).
+//
+// Note which of the three signalling paths ffprobe actually reads. An MP4 carries
+// colour in a `colr/nclx` box, and ffprobe reports that box when it is present;
+// it falls back to the H.264 VUI only when the box is absent. Only the filter
+// graph's output frame properties reach that box — the generic
+// -color_primaries/-color_trc output options and -x264-params both write the VUI
+// and neither touches `nclx`. That is why upscaleVideoFilter ends with setparams:
+// it restates the frame properties the upscale produced so the container says
+// what the pixels say. Do not weaken the contract to accommodate a build that
+// drops the signaling; fix the filter graph and the encoder arguments instead.
+export function assertStrictMasterMetadata(video) {
+  const sar = video?.sample_aspect_ratio;
+  if (sar == null || sar === 'N/A' || sar === '') {
+    throw new RequestError(422, 'The upscaled video has no explicit sample aspect ratio; square pixels must be declared.');
+  }
+  const parts = String(sar).trim().replace('/', ':').split(':');
+  if (parts.length !== 2 || !parts.every((part) => /^\d+$/.test(part))) {
+    throw new RequestError(422, `The upscaled video has a malformed sample aspect ratio (${sar}).`);
+  }
+  const [num, den] = parts.map(Number);
+  if (num === 0 || den === 0) {
+    throw new RequestError(422, 'The upscaled video has an unspecified sample aspect ratio; square pixels must be declared.');
+  }
+  if (num !== den) {
+    throw new RequestError(422, 'The upscaled video does not have square pixels.');
+  }
+  const colorFields = [
+    ['color_space', 'color matrix'],
+    ['color_primaries', 'color primaries'],
+    ['color_transfer', 'transfer characteristic'],
+  ];
+  for (const [field, label] of colorFields) {
+    const value = video?.[field];
+    if (value == null || value === 'N/A' || value === '') {
+      throw new RequestError(422, `The upscaled video is missing its ${label}; the master contract requires bt709.`);
+    }
+    if (value === 'unknown') {
+      throw new RequestError(422, `The upscaled video has an unknown ${label}; the master contract requires bt709.`);
+    }
+    if (value !== 'bt709') {
+      throw new RequestError(422, `The upscaled video has the wrong ${label} (${value}); the master contract requires bt709.`);
+    }
+  }
+}
+
 // A fresh master must match the render contract before it replaces clip.mp4.
 // Missing counts and rational rates are read explicitly; dimensions alone are
-// not treated as proof.
+// not treated as proof. With `strict: true` the full color and geometry
+// metadata contract (assertStrictMasterMetadata) is enforced on top; see that
+// helper's comment for the Task 07 activation point.
 export async function assertIs1080Master(file, expected = {}, options = {}) {
   options.signal?.throwIfAborted();
   const parsed = await readProbe(file, [
     '-count_frames', '-show_entries',
-    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
+    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
     '-of', 'json',
   ], {signal: options.signal, timeoutMs: options.timeoutMs ?? validateTimeMs(expected.frames ?? 0)});
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
@@ -310,9 +445,16 @@ export async function assertIs1080Master(file, expected = {}, options = {}) {
   if (video.pix_fmt !== 'yuv420p' || video.color_range !== 'tv') {
     throw new RequestError(422, 'The upscaled video is not limited-range yuv420p.');
   }
-  const sar = video.sample_aspect_ratio;
-  if (sar != null && sar !== 'N/A' && sar !== '1:1' && sar !== '1/1') {
-    throw new RequestError(422, 'The upscaled video does not have square pixels.');
+  if (options.strict === true) {
+    // Strict mode replaces the lenient SAR check below: it rejects missing,
+    // unspecified and malformed SAR as well as non-square ratios, and adds the
+    // bt709 matrix/primaries/transfer requirements.
+    assertStrictMasterMetadata(video);
+  } else {
+    const sar = video.sample_aspect_ratio;
+    if (sar != null && sar !== 'N/A' && sar !== '1:1' && sar !== '1/1') {
+      throw new RequestError(422, 'The upscaled video does not have square pixels.');
+    }
   }
   if (!String(parsed.format?.format_name ?? '').split(',').includes('mp4')) {
     throw new RequestError(422, 'The upscaled video is not an MP4.');
@@ -343,6 +485,93 @@ export async function assertIs1080Master(file, expected = {}, options = {}) {
   }
 }
 
+//
+// Colour contract (Round 5B Task 07). A native Remotion render is limited-range
+// yuv420p with sRGB transfer, BT.709 primaries, and the matrix left unspecified;
+// the container carries no `colr` box at all, so ffprobe reads those values from
+// the bitstream VUI. Three properties therefore have to change before the file
+// can honestly be labelled BT.709: the transfer curve, the matrix, and the
+// declaration itself. upscaleVideoFilter does all three.
+//
+// The transfer conversion is a pixel change, not a relabelling. The composition is
+// authored and rasterised in sRGB; sRGB and Rec.709 share identical primaries but
+// different curves, so a file that holds sRGB values while claiming Rec.709
+// renders roughly 23% too bright at midtones. The Rec.709 OETF moves sRGB mid
+// grey from 128 to 115 and dark grey from 64 to 48 — that is the intended shift,
+// and it is why the master's pixels, the filter graph's frame properties, the x264
+// VUI and the MP4 `nclx` box can all say bt709 at once.
+//
+// The matrix conversion must stay anchored by `scale`'s explicit
+// `out_color_matrix=bt709`. Measured on a controlled patch sheet: with that hint
+// present the chain lands within 1.34 code values of an independent sRGB-EOTF →
+// Rec.709-OETF → BT.709-matrix → limited-range reference; with it removed the
+// automatic RGB→YUV step falls back to BT.601 and red measures 81 instead of 62 —
+// a 27.63-level error that the trailing setparams would still label bt709. That
+// is precisely the metadata-only outcome this contract exists to prevent, so the
+// anchor is load-bearing and `studio/test/color-master.test.mjs` pins the pixels
+// rather than the arguments.
+//
+// The generic `-color_range tv -colorspace bt709` output options and the
+// `-x264-params` VUI arguments are redundant while the filter graph is correct,
+// and dropping any of them changes neither pixels nor `nclx`. They stay as
+// defence in depth: the VUI is what a player reads when the box is missing, and a
+// build whose scale filter ignores `out_color_matrix` would fall back to the
+// output stream's tags. Nothing here depends on an optional library — `scale`,
+// `format`, `lutrgb`, `pad`, `setsar` and `setparams` are all core filters, so
+// this works on any FFmpeg with libavfilter, which the command already requires.
+//
+// sRGB transfer -> Rec.709 transfer as one lutrgb expression, evaluated per code
+// value into a 256-entry table.
+//
+// Two knees, both from the defining standards, and both easy to get wrong:
+//   - sRGB's EOTF is defined on NORMALIZED input, so the code value is divided by
+//     255 before the 0.04045 test. Writing `val/12.92` instead of `val/255/12.92`
+//     multiplies the linear segment by 19.74 and breaks the curve exactly at the
+//     knee (code value 10) while leaving every brighter value correct.
+//   - Rec.709's OETF switches from its 4.5L segment to the power segment at
+//     L = 0.018 (BT.709 section 3). Using any other breakpoint leaves a step of up
+//     to 2.5 code values around authored sRGB 24-36.
+//
+// The expression contains commas and semicolons, both of which are filter-graph
+// separators, so it is always passed inside single quotes — see SRGB_TO_REC709_RGB.
+const SRGB_TO_REC709 = 'st(0, if(lte(val/255, 0.04045), val/255/12.92, ' +
+  'pow((val/255+0.055)/1.055, 2.4))); ' +
+  'st(0, if(lt(ld(0), 0.018), 4.5*ld(0), ' +
+  '1.099*pow(ld(0), 0.45)-0.099)); ' +
+  '255*ld(0)';
+const SRGB_TO_REC709_RGB = ['r', 'g', 'b']
+  .map((channel) => `${channel}='${SRGB_TO_REC709}'`)
+  .join(':');
+
+// The upscale filtergraph as one comma-joined string. Exported so the regression
+// tests drive the same chain production drives instead of a copy that can drift:
+// a fixture that spells the chain differently silently stops exercising it.
+//
+// Order matters in three places:
+//   - `scale` runs the Lanczos resize AND the matrix/range conversion, in one
+//     explicit step, and sets the frame's colour properties for everything after.
+//     Its `out_color_matrix=bt709` is what stops the later automatic RGB→YUV
+//     conversion from defaulting to BT.601.
+//   - The transfer conversion happens AFTER the resize. Converting first and then
+//     resizing makes Lanczos ring on the converted RGB and measured 0.85 levels
+//     worse on the saturated and cinematic-preset patches.
+//   - `pad` runs after `format=yuv420p`, so the letterbox bars are filled with
+//     limited-range black (Y=16), not full-range black, which would clip against
+//     the master's own range.
+// `setparams` converts nothing; it restates the properties so the MP4 `nclx` box
+// agrees with the pixels and with the VUI.
+export function upscaleVideoFilter({fullRange = false} = {}) {
+  return [
+    `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv:out_color_matrix=bt709`,
+    'format=gbrp',
+    `lutrgb=${SRGB_TO_REC709_RGB}`,
+    'format=yuv420p',
+    'pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black',
+    'setsar=1',
+    'setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+  ].join(',');
+}
+
 // The render happens at the project's native resolution so fonts and type stay
 // sharp at the target size. The deliverable is a 1920x1080 master: scale up with
 // Lanczos, keep the aspect ratio and pad to black when the project is not 16:9,
@@ -362,6 +591,13 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
     await stage('probe-audio', context);
     signal.throwIfAborted();
     const audioCodec = await probeAudioCodec(input, {signal, timeoutMs: hooks.probeTimeoutMs ?? probeTimeoutMs});
+    // The composition — not this output — decides whether audio is required.
+    // A native render that drops required audio must fail before anything is
+    // encoded or published; it can never redefine a required-audio export as
+    // an intentionally silent one.
+    if (job?.expectedAudio === true && !audioCodec) {
+      throw new RequestError(422, 'The rendered video is missing the expected audio.');
+    }
     const audioArgs = audioCodec === 'aac'
       ? ['-c:a', 'copy']
       : audioCodec
@@ -408,25 +644,46 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file',
       '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf', `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv:out_color_matrix=bt709,format=yuv420p,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`,
+      '-vf', upscaleVideoFilter({fullRange}),
       '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
       '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+      // The generic options above are silently dropped by libx264 on current
+      // FFmpeg generations, which leaves the VUI with bt709 matrix but
+      // unspecified primaries and transfer. -x264-params is the encoder-private
+      // path that actually reaches the bitstream; it needs only libx264, which
+      // this command already requires. Verified with `-bsf:v trace_headers`,
+      // not just ffprobe. The generic options stay: on builds that honour them
+      // both paths agree on bt709.
+      '-x264-params', 'colormatrix=bt709:colorprim=bt709:transfer=bt709',
       ...audioArgs,
       '-movflags', '+faststart', output,
       '-progress', 'pipe:1',
     ], {workspace, signal, timeoutMs: hooks.upscaleTimeoutMs ?? upscaleTimeMs(totalFrames ?? 0),
-      onStdoutLine, stallMs: hooks.stallMs ?? upscaleStallMs, lastProgressAt: () => lastFrameAt});
+      onStdoutLine, stallMs: hooks.stallMs ?? upscaleStallMs, lastProgressAt: () => lastFrameAt,
+      // Without a known frame count the parser never advances, so neither the
+      // startup nor the stall watchdog can distinguish slow from stuck; the
+      // phase hard deadline bounds that case alone.
+      ...(totalFrames != null
+        ? {startupTimeoutMs: hooks.upscaleStartupTimeoutMs ?? upscaleStartupTimeoutMs}
+        : {})});
     // Validation has no meaningful per-frame progress, so the bar holds at the
     // start of its slice while it runs; the phase name carries the status.
     report({phase: 'validate', progress: 0, renderedFrames: null, totalFrames: null, etaMs: null});
     await stage('validate', context);
     signal.throwIfAborted();
+    // Strict master metadata contract (Round 5B Task 06/07). Activated now that
+    // the upscale signals bt709 matrix, primaries and transfer into the x264 VUI
+    // and declares square pixels. A master that fails here is never published:
+    // the throw lands in the catch below, which removes the temporary file and
+    // leaves the previous clip.mp4 untouched.
     await assertIs1080Master(output, {
       fps: FPS,
       frames: job?.expectedFrames,
       duration: job?.expectedFrames != null ? job.expectedFrames / FPS : undefined,
-      audio: Boolean(audioCodec),
-    }, {signal, timeoutMs: hooks.validateTimeoutMs ?? validateTimeMs(totalFrames ?? 0)});
+      // Required audio must survive the upscale; when the composition needs no
+      // audio, the output's own streams stay authoritative (legacy behavior).
+      audio: job?.expectedAudio === true || Boolean(audioCodec),
+    }, {signal, strict: true, timeoutMs: hooks.validateTimeoutMs ?? validateTimeMs(totalFrames ?? 0)});
     await stage('before-publish', context);
     signal.throwIfAborted();
     if (job && !claimPublication(job)) {
@@ -460,7 +717,7 @@ export function mediaEndSeconds(project) {
 const trackStorageError = () => new RequestError(413,
   'Prepared video clips exceed the storage limit. Try shorter source clips.');
 const videoPrepTimeout = () => new RequestError(504, 'Video preparation timed out.');
-const videoPrepTimeMs = seconds => Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds);
+export const videoPrepTimeMs = (seconds) => Math.min(2 * 60 * 60_000, 120_000 + 4000 * seconds);
 
 async function normalizeVideo(video, project, workspace, signal, {track, onProgress} = {}) {
   if (video.size === 0) throw new RequestError(422, 'The video file is empty.');
@@ -483,6 +740,11 @@ async function normalizeVideo(video, project, workspace, signal, {track, onProgr
         yield chunk;
       }
     }, createWriteStream(target, {flags: 'wx'}), {signal}) : undefined;
+    // Track clips stream as fragmented MP4 with no -progress output, so only
+    // the non-track preparation gets the startup/stall watchdog; track clips
+    // keep their bounded hard deadline alone.
+    const progressSignal = !isTrack && onProgress ? mediaProgressSignal() : null;
+    const clockMapper = progressSignal ? mediaProgress(seconds, onProgress) : null;
     await runProcess('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file', '-format_whitelist', 'mov,matroska',
@@ -498,7 +760,12 @@ async function normalizeVideo(video, project, workspace, signal, {track, onProgr
       ...(isTrack ? ['-movflags', '+delay_moov+frag_keyframe+default_base_moof', '-frag_duration', '1000000',
         '-f', 'mp4', 'pipe:1'] : ['-movflags', '+faststart', ...(onProgress ? ['-progress', 'pipe:1'] : []), target]),
     ], {workspace, signal, timeoutMs, writeOutput,
-      onStdoutLine: !isTrack && onProgress ? mediaProgress(seconds, onProgress) : undefined});
+      ...(progressSignal ? {
+        startupTimeoutMs: mediaStartupTimeoutMs,
+        stallMs: mediaStallMs,
+        lastProgressAt: progressSignal.at,
+        onStdoutLine: (line) => { progressSignal.line(line); clockMapper(line); },
+      } : {})});
   } catch (error) {
     if (signal.aborted || error.code === 'ENOENT' || error instanceof RequestError) throw error;
     if (error.code === 'JOB_TIMEOUT') throw videoPrepTimeout();
@@ -513,11 +780,13 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   bindHost = process.env.STUDIO_BIND ?? host, lanHost = process.env.STUDIO_LAN_HOST,
   tailHost = process.env.STUDIO_TAILSCALE_HOST, render = runRenderer,
   staticRoot = dist, dev = false, outputTtlMs = Number(process.env.STUDIO_RENDER_TTL_MS ?? jobOutputTtlMs),
-  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}} = {}) {
+  trackStorageBytes = maxTrackStorageBytes, masterHooks = {}, cleanupJob = null,
+  jobBudgetMs = wholeJobBudgetMs} = {}) {
   if (!Number.isSafeInteger(trackStorageBytes) || trackStorageBytes <= 0 || trackStorageBytes > maxTrackStorageBytes) {
     throw Error('trackStorageBytes must be a positive integer within the track storage limit.');
   }
   if (!Number.isFinite(outputTtlMs) || outputTtlMs < 0) throw Error('outputTtlMs must be a non-negative number.');
+  if (!Number.isFinite(jobBudgetMs) || jobBudgetMs <= 0) throw Error('jobBudgetMs must be a positive number.');
   const scoped = bindHost === 'interfaces';
   if (bindHost !== host && bindHost !== '0.0.0.0' && !scoped) throw Error('STUDIO_BIND must be 127.0.0.1, 0.0.0.0, or interfaces.');
   if (scoped && dev) throw Error('Scoped interfaces require a production Studio build.');
@@ -585,7 +854,10 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   };
   const removeJobFiles = async (job) => {
     try {
-      await rm(job.dir, {recursive: true, force: true});
+      // `cleanupJob` replaces the workspace cleanup entirely; tests use it as a
+      // deterministic barrier or to inject a cleanup failure.
+      if (cleanupJob) await cleanupJob(job);
+      else await rm(job.dir, {recursive: true, force: true});
     } catch (error) {
       console.error('Studio render cleanup failed:', error);
     }
@@ -606,13 +878,34 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
   const runJob = async (job, {project, audio, video, clipAssets, sourcePrepFrames, gpu, localPort}) => {
     const assets = new Map();
     media = assets;
+    // Task 05: the cumulative whole-job ceiling. job.budgetDeadlineMs is set
+    // at job acceptance (the POST that created the job) from a monotonic
+    // clock; every phase shares the one deadline and transitions never reset
+    // it. Once the publication claim is taken the watchdog stands down, so a
+    // committed master is never converted into a failure. The abort reason is
+    // a RequestError, so the failure keeps its 504 contract and settles as
+    // 'failed', never as a user cancellation.
+    const budgetTimeout = new RequestError(504, 'The export exceeded the whole-job time budget.');
+    let budgetExpired = false;
+    const budgetTimer = setTimeout(() => {
+      if (job.publishing) return;
+      budgetExpired = true;
+      job.controller.abort(budgetTimeout);
+    }, Math.max(0, job.budgetDeadlineMs - performance.now()));
+    budgetTimer.unref?.();
     const report = (update) => {
       if (job.status !== 'running') return;
       const ratio = Math.min(1, Math.max(0, update.progress ?? job.progress));
       const nextProgress = ((phaseFloor[update.phase] ?? 0) + (phaseSpan[update.phase] ?? 0) * ratio) / 100;
-      Object.assign(job, update, {
-        progress: Math.max(job.progress, nextProgress),
-      });
+      // A running job never closes the bar: 100% is reserved for the completion
+      // transition, so a publish/validate report can't reach it before the master
+      // is actually published and downloadable.
+      const progress = Math.min(0.99, Math.max(job.progress, nextProgress));
+      // An ETA that is not a positive finite estimate is "unknown", never zero.
+      const etaMs = 'etaMs' in update
+        ? (Number.isFinite(update.etaMs) && update.etaMs > 0 ? update.etaMs : null)
+        : job.etaMs;
+      Object.assign(job, update, {progress, etaMs});
     };
     try {
       const mediaCount = Number(Boolean(audio)) + Number(Boolean(video)) + clipAssets.size;
@@ -627,15 +920,34 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
         preparedCount++;
         const id = randomUUID();
         assets.set(id, {kind, path});
-        return `http://${host}:${localPort}/api/internal/${kind}/${id}`;
+        return {url: `http://${host}:${localPort}/api/internal/${kind}/${id}`, path};
       };
       if (mediaCount) report({phase: 'prepare', progress: 0});
-      const audioSrc = await prepare('audio', audio, normalizeAudio);
-      const videoSrc = await prepare('video', video, (file, proj, ws, sig, onProgress) => normalizeVideo(file, proj, ws, sig, {onProgress}));
+      const audioPrepared = await prepare('audio', audio, normalizeAudio);
+      const audioSrc = audioPrepared?.url ?? null;
+      const videoPrepared = await prepare('video', video, (file, proj, ws, sig, onProgress) => normalizeVideo(file, proj, ws, sig, {onProgress}));
+      const videoSrc = videoPrepared?.url ?? null;
       const clipUrls = [];
+      const clipPaths = [];
       const budget = {remaining: trackStorageBytes, deadline: performance.now() + videoPrepTimeMs(sourcePrepFrames / FPS)};
       for (const [id, {file, endFrame}] of clipAssets) {
-        clipUrls.push([id, await prepare('video', file, normalizeVideo, {endFrame, budget})]);
+        const preparedClip = await prepare('video', file, normalizeVideo, {endFrame, budget});
+        clipUrls.push([id, preparedClip.url]);
+        clipPaths.push([id, preparedClip.path]);
+      }
+      // The requested composition — not the renderer's output — decides whether
+      // the export must contain audio. Derived from the validated export inputs
+      // and the effective selected range before the native render exists, so a
+      // faulty native output can never redefine the contract.
+      try {
+        job.expectedAudio = await expectedExportAudio(project, {
+          audioPath: audioPrepared?.path,
+          videoPath: videoPrepared?.path,
+          clipPaths,
+        }, {signal: job.controller.signal, probeTimeoutMs});
+      } catch (error) {
+        if (job.controller.signal.aborted || error?.name === 'AbortError' || error?.code === 'ENOENT') throw error;
+        throw new RequestError(422, 'The uploaded media audio could not be inspected.');
       }
       const range = project.renderRange;
       job.expectedFrames = range ? range.endFrame - range.startFrame : project.durationInFrames;
@@ -671,8 +983,16 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();
     } catch (error) {
-      const cancelled = job.controller.signal.aborted && !job.publishing;
+      // A budget expiry is a timeout, not a user cancellation: it keeps the
+      // 'failed' status and its own error contract even though the signal was
+      // aborted. The failure-finalization guard still closes cancellation
+      // acceptance before cleanup starts.
+      const cancelled = job.controller.signal.aborted && !job.publishing && !budgetExpired;
       if (!cancelled && !(error instanceof RequestError)) console.error('Studio render failed:', error);
+      // The outcome is decided now; close cancellation acceptance before
+      // awaiting cleanup so a late cancel can't flip the job to `cancelled`
+      // or keep the slot busy while the result is already settled.
+      job.finalizing = true;
       await removeJobFiles(job);
       job.status = cancelled ? 'cancelled' : 'failed';
       job.phase = job.status;
@@ -683,6 +1003,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       }
       retireJob(job);
     } finally {
+      // The watchdog belongs to this job alone: clearing it here guarantees no
+      // timer outlives the job or can affect a later render on the same slot.
+      clearTimeout(budgetTimer);
       media = undefined;
       if (running === job.id) running = null;
     }
@@ -715,6 +1038,27 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
     if (job.status !== 'done') return res.status(409).json({error: 'That render has no finished video yet.'});
+    // HEAD only inspects the export: it never claims, streams, or disposes it,
+    // so it cannot consume the single download nor disturb an active one.
+    if (req.method === 'HEAD') {
+      let size = 0;
+      try { size = (await stat(job.outputLocation)).size; } catch { /* export gone */ }
+      res.type('mp4').attachment('remain-studio.mp4').set('Content-Length', String(size));
+      res.end();
+      return;
+    }
+    // Range downloads are unsupported and must not consume the export: reject
+    // before claiming so an ordinary full GET can still fetch the complete file.
+    if (req.headers.range) {
+      let size = 0;
+      try { size = (await stat(job.outputLocation)).size; } catch { /* export gone */ }
+      return res.status(416).set('Content-Range', `bytes */${size}`).end();
+    }
+    // Claim the export synchronously, before any async file work or streaming. A
+    // second full GET while the claim is held is rejected, so the file stream can
+    // never be started by two requests at once.
+    if (job.downloadClaimed) return res.status(409).json({error: 'Another download is in progress.'});
+    job.downloadClaimed = true;
     // Pause the TTL while streaming so a slow download can't be truncated by
     // expiry mid-stream: disposeJob removes the file the response is sending.
     if (job.timer) { clearTimeout(job.timer); job.timer = null; }
@@ -740,14 +1084,27 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       res.write = (...args) => { lastActivity = Date.now(); return write(...args); };
       res.end = (...args) => { lastActivity = Date.now(); return end(...args); };
       res.on('drain', () => { lastActivity = Date.now(); });
-      await sendFile(res, job.outputLocation);
+      // Stream directly (not via the sendFile helper) so the callback distinguishes
+      // a completed transfer (no error) from an interruption/failure (error, e.g.
+      // ECONNABORTED). The helper resolves on res.close for both, so it cannot tell
+      // an interrupted download apart from a successful one.
+      await new Promise((resolve, reject) => {
+        res.sendFile(job.outputLocation, {acceptRanges: false, cacheControl: false}, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
       clearInterval(inactivityTimer);
+      // The full response finished server-side: that is the success boundary. The
+      // export is consumed exactly once (disposeJob removes the job and its file).
       await disposeJob(job);
     } catch (error) {
       clearInterval(inactivityTimer);
       console.error('Studio video download failed:', error);
-      // The MP4 is still on disk, so keep the job alive on the TTL and let the
-      // client retry; only a partial send needs to tear the connection down.
+      // The MP4 is still on disk: keep the job alive on the TTL and let the
+      // client retry. Release the claim once the stream has stopped so the export
+      // can be downloaded again.
+      job.downloadClaimed = false;
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();
       if (res.headersSent) res.destroy();
@@ -760,7 +1117,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     if (!sameOriginRequest(req)) return res.status(403).json({error: 'Open Studio locally to cancel a render.'});
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
-    if (job.publishing || job.status !== 'running') return res.status(409).json({error: 'That render already finished.'});
+    if (job.publishing || job.status !== 'running' || job.finalizing) return res.status(409).json({error: 'That render already finished.'});
     job.controller.abort();
     res.json({id: job.id, status: 'cancelling'});
   });
@@ -799,8 +1156,11 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     }
     const job = {id: randomUUID(), status: 'running', phase: 'upload', progress: 0,
       renderedFrames: 0, totalFrames: null, etaMs: null, createdAtMs: Date.now(),
+      // Monotonic whole-job deadline anchored at job acceptance; internal,
+      // never surfaced by jobView.
+      budgetDeadlineMs: performance.now() + jobBudgetMs,
       finishedAtMs: null, error: null, dir, outputLocation: join(dir, 'clip.mp4'),
-      controller: new AbortController(), timer: null};
+      controller: new AbortController(), timer: null, finalizing: false, downloadClaimed: false};
     jobs.set(job.id, job);
     // The placeholder becomes the real job before any other request can race for it.
     running = job.id;
@@ -888,9 +1248,20 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : inputProps.project.durationInFrames;
   // Chromium and the encoder can be much slower than playback on low-power hosts.
   const timeoutMs = Math.min(12 * 60 * 60_000, 5 * 60_000 + 10_000 * frames / FPS);
+  // Task 05: startup detection only. The worker's progress is throttled to
+  // integer-percent changes, so on long renders the gap between events can
+  // legitimately exceed any safe stall window; the phase hard deadline and
+  // the whole-job budget bound the rest of the render.
+  let lastProgressAt = -1;
+  const onProgressLine = (update) => {
+    lastProgressAt = Date.now();
+    report(update);
+  };
   try {
     await runProcess(process.execPath, [serverFile, '--render-worker', workspace, jobPath, outputLocation], {
-      workspace, signal, timeoutMs, onProgressLine: report,
+      workspace, signal, timeoutMs, onProgressLine,
+      startupTimeoutMs: renderStartupTimeoutMs,
+      lastProgressAt: () => lastProgressAt,
     });
   } catch (error) {
     if (error.code === 'JOB_TIMEOUT') throw new RequestError(504, 'Video rendering timed out.');
@@ -898,7 +1269,7 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   }
 }
 
-export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false, onStdoutLine, stallMs, lastProgressAt}) {
+export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false, onStdoutLine, stallMs, startupTimeoutMs, lastProgressAt}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
@@ -947,18 +1318,38 @@ export function runProcess(command, args, {workspace, signal, timeoutMs, onProgr
       }
     };
     const abort = () => stop(signal.reason);
-    const timer = setTimeout(() => stop(Object.assign(new Error('Studio subprocess timed out'), {code: 'JOB_TIMEOUT'})), timeoutMs);
-    // Progress-based stall detection: once a subprocess has reported progress,
-    // silence for longer than stallMs means it is stuck rather than slow. The
-    // deadline above still applies to processes that never report anything.
+    const timer = setTimeout(() => stop(Object.assign(new Error('Studio subprocess timed out'),
+      {code: 'JOB_TIMEOUT', timeoutKind: 'deadline'})), timeoutMs);
+    // Task 05: startup and ongoing stall detection, armed only when the caller
+    // supplies a meaningful progress signal. A subprocess that never emits its
+    // first meaningful progress is cut at the startup boundary instead of
+    // surviving to the hard deadline; one that goes silent after reporting is
+    // cut by the stall window. Callers refresh the signal only on strictly
+    // increasing progress, so repeated identical counters cannot extend the
+    // deadline. Processes without a progress signal (probes, track streaming)
+    // keep the bounded hard deadline alone. The poll interval tracks the
+    // shorter of the two windows; stop() and the close handler clear every
+    // timer, so none can affect a later subprocess.
+    const startupArmed = startupTimeoutMs != null && lastProgressAt != null;
+    const stallArmed = stallMs != null && lastProgressAt != null;
     let stallTimer;
-    if (stallMs != null && lastProgressAt) {
+    if (startupArmed || stallArmed) {
+      const startedAt = Date.now();
+      const shortest = Math.min(startupArmed ? startupTimeoutMs : Infinity, stallArmed ? stallMs : Infinity);
       stallTimer = setInterval(() => {
+        const now = Date.now();
         const at = lastProgressAt();
-        if (at >= 0 && Date.now() - at >= stallMs) {
-          stop(Object.assign(new Error('Studio subprocess stalled'), {code: 'JOB_TIMEOUT'}));
+        if (startupArmed && at < 0) {
+          if (now - startedAt >= startupTimeoutMs) {
+            stop(Object.assign(new Error('Studio subprocess stalled before its first progress'),
+              {code: 'JOB_TIMEOUT', timeoutKind: 'startup'}));
+          }
+          return;
         }
-      }, 1000);
+        if (stallArmed && at >= 0 && now - at >= stallMs) {
+          stop(Object.assign(new Error('Studio subprocess stalled'), {code: 'JOB_TIMEOUT', timeoutKind: 'stall'}));
+        }
+      }, Math.min(1000, Math.max(5, Math.floor(shortest / 4))));
       stallTimer.unref?.();
     }
     signal.addEventListener('abort', abort, {once: true});

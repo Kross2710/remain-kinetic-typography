@@ -14,8 +14,16 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
-import {runProcess, upscaleTimeMs, validateTimeMs} from '../server.mjs';
+import {runProcess, upscaleTimeMs, upscaleVideoFilter, validateTimeMs} from '../server.mjs';
 import {FPS} from '../project.mjs';
+
+// Express's sendFile (via the `send` package) rejects any path containing a
+// hidden segment by default (dotfiles: 'ignore'). Render job directories are
+// created under os.tmpdir(); when the ambient temp dir is hidden (e.g. a
+// ~/.hermes cache), every export download returns 404 regardless of the
+// single-use lifecycle. Pin TMPDIR to a controlled, non-hidden directory so the
+// download tests are deterministic across environments.
+process.env.TMPDIR = await mkdtemp('/tmp/remain-studio-p3-');
 
 const exec = promisify(execFile);
 
@@ -232,11 +240,17 @@ test('a validation failure fails the job and keeps the native file', async (t) =
   const bad = join(dir, 'bad.mp4');
   // A master encoded exactly like the server's upscale, but with only five frames:
   // it passes every check except the frame count, so validation must reject it.
+  // The filtergraph and the colour arguments come from the server rather than a
+  // copy, because strict metadata validation runs BEFORE the frame-count check: a
+  // fixture whose chain has drifted fails here on colour and never exercises the
+  // frame count it was written to exercise. (color-master.test.mjs covers the
+  // signalling itself.)
   await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
     'color=red:size=320x180:rate=30',
-    '-vf', 'scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=pc:out_range=tv,format=yuv420p,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black',
+    '-vf', upscaleVideoFilter({}),
     '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
     '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+    '-x264-params', 'colormatrix=bt709:colorprim=bt709:transfer=bt709',
     '-frames:v', '5', '-f', 'mp4', bad]);
   const badBytes = await readFile(bad);
   const base = await studio(t, {
