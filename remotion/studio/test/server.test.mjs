@@ -11,6 +11,14 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {mediaEndSeconds, probeAudioCodec, assertIs1080Master} from '../server.mjs';
 
+// Express's sendFile (via the `send` package) rejects any path containing a
+// hidden segment by default (dotfiles: 'ignore'). Render job directories are
+// created under os.tmpdir(); when the ambient temp dir is hidden (e.g. a
+// ~/.hermes cache), every export download returns 404 regardless of the
+// single-use lifecycle. Pin TMPDIR to a controlled, non-hidden directory so the
+// download tests are deterministic across environments.
+process.env.TMPDIR = await mkdtemp('/tmp/remain-studio-download-');
+
 const project = {
   width: 720,
   height: 1280,
@@ -35,9 +43,34 @@ async function makeMockMp4(frames = 30) {
   mockMp4s.set(frames, bytes);
   return bytes;
 }
+// The real renderer mixes the soundtrack into the native output, so a mock
+// render that receives an audioSrc must emit an audio stream too — a silent
+// native output for a soundtrack composition misrepresents the contract.
+const mockMp4WithAudios = new Map();
+async function makeMockMp4WithAudio(frames = 30) {
+  const cached = mockMp4WithAudios.get(frames);
+  if (cached) return cached;
+  const tmp = join(tmpdir(), `studio-mock-audio-${randomUUID()}.mp4`);
+  await exec('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', `color=red:size=320x180:rate=30`,
+    '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000`,
+    '-frames:v', String(frames), '-t', String(frames / 30),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+    '-f', 'mp4', tmp,
+  ]);
+  const bytes = await readFile(tmp);
+  await rm(tmp, {force: true});
+  mockMp4WithAudios.set(frames, bytes);
+  return bytes;
+}
 const render = async ({outputLocation, frameRange, inputProps}) => {
   const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : inputProps?.project?.durationInFrames ?? 30;
-  await writeFile(outputLocation, await makeMockMp4(frames));
+  const bytes = inputProps?.audioSrc
+    ? await makeMockMp4WithAudio(frames)
+    : await makeMockMp4(frames);
+  await writeFile(outputLocation, bytes);
 };
 
 async function studio(t, options = {}) {
@@ -472,14 +505,45 @@ test('reports render progress while a render is running', async (t) => {
   assert.equal(finishing.progress, 0.85, 'Render ends at 85%; the master pipeline closes the bar');
   job.report({phase: 'publish', progress: 1});
   const published = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
-  assert.equal(published.progress, 1, 'The last stage must close the bar at 100%');
+  assert.ok(published.progress < 1, 'A running job must not report 100% before the master is published and downloadable');
+  assert.equal(published.progress, 0.99, 'The publish stage keeps the bar at its 99% floor while the job is still running');
   midRender.resolve();
-  const {file} = await downloadJob(base, jobId);
+  const {job: doneJob, file} = await downloadJob(base, jobId);
   assert.equal(file.status, 200);
   await file.arrayBuffer();
+  assert.equal(doneJob.status, 'done', 'Only a completed job reports the done status');
+  assert.equal(doneJob.progress, 1, 'A completed, downloadable master closes the bar at 100%');
+  assert.equal(doneJob.renderedFrames, 30, 'Terminal renderedFrames is preserved on completion');
+  assert.equal(doneJob.totalFrames, 30, 'Terminal totalFrames is preserved on completion');
+  assert.equal(doneJob.etaMs, null, 'A completed job reports no remaining time');
   const gone = await fetch(`${base}/api/render/jobs/${jobId}`);
   assert.equal(gone.status, 404, 'A downloaded job must stop being pollable');
   await gone.json();
+});
+
+test('reports the render ETA as unknown unless it is a positive estimate', async (t) => {
+  const entered = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  const base = await studio(t, {render: async (job) => {
+    entered.resolve(job);
+    await held.promise;
+    await render(job);
+  }});
+  const jobId = await startJob(base);
+  const job = await entered.promise;
+  job.report({phase: 'render', progress: 0.5, etaMs: 0});
+  let view = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(view.etaMs, null, 'A zero render ETA must be reported as unknown, not zero');
+  job.report({phase: 'render', progress: 0.5, etaMs: undefined});
+  view = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(view.etaMs, null, 'An undefined render ETA must be reported as unknown');
+  job.report({phase: 'render', progress: 0.5, etaMs: 4500});
+  view = await (await fetch(`${base}/api/render/jobs/${jobId}`)).json();
+  assert.equal(view.etaMs, 4500, 'A valid positive render ETA is preserved');
+  held.resolve();
+  const {file} = await downloadJob(base, jobId);
+  assert.equal(file.status, 200);
+  await file.arrayBuffer();
 });
 
 test('job reads stay inside the same local network boundary as renders', async (t) => {

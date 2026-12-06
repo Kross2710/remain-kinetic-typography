@@ -23,6 +23,7 @@ import {MAX_SECTIONS,PRESETS,PRESET_LABELS,type Effect,type MotionId,type Sectio
 import {canRedo,canUndo,clampView,contentWidth,createEditor,createView,cuesToLrc,editorReducer,MAX_PROJECT_FILE_BYTES,parseProjectFile,serializeProject,xToTime,zoomView,type EditorAction,type EditorState,type View} from './editor.mjs';
 import {buildSessionRecord,forgetJobId,loadSession,openStudioDb,QUOTA_NOTICE,readJobId,rememberJobId,saveSession,storedLengthFrames,type MediaSnapshot,type SessionSnapshot,type StoredMedia} from './session.mjs';
 import {clipSpans,moveClip,muteClip,removeClip,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
+import {formatEta} from './eta.mjs';
 
 const sample='[00:00.00]Một nhịp thở\n[00:05.00]Rồi chữ bắt đầu chuyển động\n[00:12.00]Mỗi từ theo một nhịp\n[00:22.00]Đến lượt bạn kể chuyện';
 const demoCues=importLyrics(sample,DEMO_SECONDS);
@@ -67,11 +68,11 @@ async function probeMedia(kind:MediaKind,file:File):Promise<LocalMedia> {
   } catch(error){URL.revokeObjectURL(src);throw error;}
   finally {probe.onloadedmetadata=null;probe.onerror=null;probe.removeAttribute('src');probe.load();}
 }
-type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaSeconds:number|null};
+type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null};
 type RenderJobResponse={id:string;status:string;phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null;error?:string};
 const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
-const etaText=(seconds:number)=>seconds<60?`còn ~${seconds} giây`:`còn ~${Math.floor(seconds/60)} phút ${seconds%60} giây`;
-const renderStatus=(job:RenderJob)=>[PHASE_LABEL[job.phase] ?? 'Đang render…',`${Math.round(job.progress*100)}%`,job.totalFrames?`${job.renderedFrames}/${job.totalFrames} khung`:null,job.etaSeconds!==null?etaText(job.etaSeconds):null].filter(Boolean).join(' · ');
+const ETA_PHASES=new Set(['render','encoding','muxing','upscale']);
+const renderStatus=(job:RenderJob)=>[PHASE_LABEL[job.phase] ?? 'Đang render…',`${Math.round(job.progress*100)}%`,job.totalFrames?`${job.renderedFrames}/${job.totalFrames} khung`:null,ETA_PHASES.has(job.phase)?formatEta(job.etaMs):null].filter(Boolean).join(' · ');
 
 export default function Studio() {
   const player=useRef<PlayerRef>(null);
@@ -648,7 +649,7 @@ export default function Studio() {
   }
   const showRenderJob=useEffectEvent((job:RenderJobResponse)=>{
     setRenderJob({phase:job.phase,progress:job.progress,renderedFrames:job.renderedFrames??null,
-      totalFrames:job.totalFrames??null,etaSeconds:job.etaMs!==null&&Number.isFinite(job.etaMs)?Math.max(0,Math.round(job.etaMs/1000)):null});
+      totalFrames:job.totalFrames??null,etaMs:job.etaMs});
   });
   // A render is a server-side job: POST only hands back an id, the client then
   // watches that id until it settles and downloads the video from the job.
@@ -684,7 +685,7 @@ export default function Studio() {
   async function exportClip() {
     if (busy || uploadAbort.current || rangeError || !canExport) return;
     setError('');setExportError('');setNotice('');setBusy(true);
-    setRenderJob({phase:'upload',progress:0,renderedFrames:null,totalFrames:null,etaSeconds:null});
+    setRenderJob({phase:'upload',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
     const upload=new AbortController();
     uploadAbort.current=upload;
     try {
@@ -732,7 +733,7 @@ export default function Studio() {
     // The reattached id has to be the cancel target too: the button appears
     // because the job is busy, so it must be able to stop that job.
     activeJobId.current=id;
-    setRenderJob({phase:'prepare',progress:0,renderedFrames:null,totalFrames:null,etaSeconds:null});
+    setRenderJob({phase:'prepare',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
     try {
       const finished=await watchRenderJob(id);
       if(finished.status==='done'){await downloadJobFile(id);setNotice('Đã tải video của render đang chạy trước khi nạp lại trang.');}
