@@ -122,8 +122,8 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 0** | Baseline verification, test inventory, screenshots, and Phase 1A plan | **Complete** |
 | **Phase 1A** | Pure composable style registry, templates, font capabilities, and resolver | **Complete** (amended in `8585b93`) — [studio-v2-phase-1a-plan.md](./studio-v2-phase-1a-plan.md) |
 | **Phase 1B.1** | Canonical `version: 2` schema, serialization, one-way V1 migration, server audit | **Complete** |
-| **Phase 1B.2** | Isolated `remain-studio-v2` IndexedDB, crash/quota-safe V1 import, V2 Undo/Redo | **Pending authorization** — [studio-v2-phase-1b2-plan.md](./studio-v2-phase-1b2-plan.md) |
-| **Phase 2A** | Opt-in unified native composable renderer (`ComposableLyricLine`) alongside legacy verification hooks | Pending |
+| **Phase 1B.2** | Isolated `remain-studio-v2` IndexedDB, crash/quota-safe V1 import, V2 Undo/Redo | **Complete** (`51bb4f2` + Commit 2) — [studio-v2-phase-1b2-plan.md](./studio-v2-phase-1b2-plan.md) |
+| **Phase 2A** | Opt-in unified native composable renderer (`ComposableLyricLine`) alongside legacy verification hooks | **Pending authorization** — [studio-v2-phase-2a-plan.md](./studio-v2-phase-2a-plan.md) |
 | **Phase 2B** | Legacy preset equivalence, font loading, preview-vs-export parity, and retired-V1 test replacement | Pending |
 | **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | Pending |
 | **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | Pending |
@@ -167,3 +167,17 @@ Phase 1B.1 added canonical `version: 2` validation/serialization (`remotion/stud
   - `remotion/studio/server.mjs:166` checks `project.effect?.preset === 'web-match'` when trimming cues after `videoTrackFrames(project.videoTrack) < project.durationInFrames`; under V2 this boundary must check `project.style.strategy === 'web-match'` on server-validated `ProjectV2`.
   - `expectedExportAudio` (`server.mjs:361-382`), `mediaEndSeconds` (`server.mjs:742-745`), video-track clip asset prep (`server.mjs:155-198`, `752-780`, `955-962`), `renderRange` worker slicing (`server.mjs:977-983`, `1421-1442`), `master-avc.mjs` (zero project references), and `WebMatch.tsx` / `web-match.ts` read only canonical timing/track/media/cue geometry and remain unchanged in V2, provided the server dispatches strict V1/V2 validation at upload rather than trusting client normalization.
   - `remotion/studio/Scene.tsx` (`139-141`, `151-160`, `169-170`, `188-200`, `217-232`, `247`) and `render-entry.tsx` currently read `project.effect` and `cue.effect`; Phase 2A will route V2 projects through `resolveCueStyle` and `backgroundDefaults` while keeping V1 render parity verified first.
+
+---
+
+## 6. Phase 1B.2 Completion Report (V2 Editor History & Isolated Storage)
+
+Phase 1B.2 delivered independently tested V2 Undo/Redo history (`editor-v2.mjs`), version-aware file loading (`parseAnyProjectFile`), and isolated `remain-studio-v2` IndexedDB persistence with read-only V1 session import (`session-v2.mjs`), without activating V2 in `App.tsx`, `Scene.tsx`, or `server.mjs`:
+
+- **V2 Editor History & Version-Aware Loading (`editor-v2.mjs` + `.d.mts`):**
+  - Stores deeply frozen `ProjectV2` snapshots (`HISTORY_LIMIT = 100`) preserving styles, sparse `styleOverride` maps, explicit `{ id: 'none' }` vs `hookEntrance: null`, dimensions, lyrics, `videoTrack`, `backgroundEffects`, `renderRange`, `sections`, `perspective`, `attachment`, and `timing`, with zero media `Blob` duplication.
+  - Supports template application (`preserveLineOverrides`), `resetProjectToTemplate`, atomic cross-ID slot replacement (`updateProjectStyle`, `updateCueStyleOverride`), `resetCueOverridePath`, `resetCueStyle`, no-op reference equality, redo invalidation, and `parseAnyProjectFile` (`v1 -> migrateV1ToV2`, `v2 -> parseProjectFileV2`, unsupported versions rejected).
+- **Isolated `remain-studio-v2` Session Persistence (`session-v2.mjs` + `.d.mts`):**
+  - Keeps `remain-studio` untouched: absent V1 discovery uses `indexedDB.databases()` with an `onupgradeneeded` (`oldVersion === 0`) transaction-abort fallback so no blank V1 DB is ever created; V1 sessions and Blobs are read strictly via `'readonly'` transactions.
+  - Persists `legacy-v1-backup` and explicit `migration-state` (`completed`, `completed-metadata-only`, `no-legacy-session`, `reset-cleared`) in `remain-studio-v2`, verifying post-commit loadability before returning success.
+  - Serializes multi-tab races via in-transaction IndexedDB CAS rechecks, preserves filenames and V1 data on `QuotaExceededError` (supporting `allowMediaRetry`), reports missing media explicitly, prevents stale V1 re-import after `clearSessionV2`, and keeps V1/V2 orphan pruning completely isolated.
