@@ -123,8 +123,8 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 1A** | Pure composable style registry, templates, font capabilities, and resolver | **Complete** (amended in `8585b93`) — [studio-v2-phase-1a-plan.md](./studio-v2-phase-1a-plan.md) |
 | **Phase 1B.1** | Canonical `version: 2` schema, serialization, one-way V1 migration, server audit | **Complete** |
 | **Phase 1B.2** | Isolated `remain-studio-v2` IndexedDB, crash/quota-safe V1 import, V2 Undo/Redo | **Complete** (`51bb4f2` + Commit 2) — [studio-v2-phase-1b2-plan.md](./studio-v2-phase-1b2-plan.md) |
-| **Phase 2A** | Opt-in unified native composable renderer (`ComposableLyricLine`) alongside legacy verification hooks | **Pending authorization** — [studio-v2-phase-2a-plan.md](./studio-v2-phase-2a-plan.md) |
-| **Phase 2B** | Legacy preset equivalence, font loading, preview-vs-export parity, and retired-V1 test replacement | Pending |
+| **Phase 2A** | Unified native composable renderer (`ComposableLyricLine`), V1/V2 `Scene` dispatch, V2 `server.mjs` boundary | **Complete** (`503a039`, `f921170`, `3459177`, `5e0adc7`) — [studio-v2-phase-2a-plan.md](./studio-v2-phase-2a-plan.md) |
+| **Phase 2B** | Full V1-vs-V2 equivalence gating, export acceptance, retired-V1 test replacement, legacy renderer retirement | **Pending authorization** — [studio-v2-phase-2b-plan.md](./studio-v2-phase-2b-plan.md) |
 | **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | Pending |
 | **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | Pending |
 | **Phase 5** | Left Library dock (Media, Lyrics, Templates/FX, Project + V1 backup export) | Pending |
@@ -181,3 +181,28 @@ Phase 1B.2 delivered independently tested V2 Undo/Redo history (`editor-v2.mjs`)
   - Keeps `remain-studio` untouched: absent V1 discovery uses `indexedDB.databases()` with an `onupgradeneeded` (`oldVersion === 0`) transaction-abort fallback so no blank V1 DB is ever created; V1 sessions and Blobs are read strictly via `'readonly'` transactions.
   - Persists `legacy-v1-backup` and explicit `migration-state` (`completed`, `completed-metadata-only`, `no-legacy-session`, `reset-cleared`) in `remain-studio-v2`, verifying post-commit loadability before returning success.
   - Serializes multi-tab races via in-transaction IndexedDB CAS rechecks, preserves filenames and V1 data on `QuotaExceededError` (supporting `allowMediaRetry`), reports missing media explicitly, prevents stale V1 re-import after `clearSessionV2`, and keeps V1/V2 orphan pruning completely isolated.
+
+---
+
+## 7. Phase 2A Completion Report (Unified Native Composable Renderer & Server Boundary)
+
+Phase 2A implemented the unified native composable renderer, isolated V2 Remotion preview harness, and strict `version: 2` server upload validation while keeping the active `App.tsx` V1 UI runtime and all protected export/color/media modules untouched:
+
+- **Step 0 — Metadata-Only Migration Retry Guards (`503a039`, `remotion/studio/session-v2.mjs`, `remotion/studio/test/session-v2.test.mjs`):**
+  - Updated `isRetryFlow` in `migrateV1SessionToV2` to inspect active `targetProject.media` filenames, `targetClipNames`, and existing IndexedDB media/clip blobs before copying legacy V1 bytes, preventing stale V1 media from overwriting user-replaced audio, explicitly removed (`null`) audio/video, relinked/renamed clips, or deleted clips.
+  - Preserved concurrent-winner rejection (`skipped-concurrent-winner`) via CAS `writeId` checking across retry transactions.
+- **Task 1 — Pre-Edit Baseline V1 Reference Capture (`remotion/studio/test/phase2a-capture-baseline.mjs`):**
+  - Captured **27** synthetic V1 PNG reference frames (`classic`, `aurora`, `whisper`, `indie-rnb`, `hk97`, `web-match`, portrait `720x1280` & landscape `1280x720`, Vietnamese italics, mixed Flow + pinned lines, shared motions, perspective + attached cue, short compressed fade, clipped `renderRange`) via unmodified `Scene.tsx` + `@remotion/renderer@4.0.540` (`Chromium 158.0.8127.2`, `Node v24.14.0`, `ffmpeg 9.1`) prior to modifying `Scene.tsx`.
+- **Tasks 2–6 & 8 — Unified Composable Renderer, Scene Dispatch & Preview Harness (`f921170` + `3459177`):**
+  - `remotion/studio/composable-motion.mjs` + `.d.mts` & `remotion/studio/components/ComposableLyricLine.tsx`: Evaluates typography, appearance, layout, `fade-in`/`fade-out` (`cueFade`), entrance (`classic-rise`, `aurora-rise`, `whisper-rise`, `whisper-grapheme`, `web-entry`, `ink-reveal`, `none`), `aurora-trail` outgoing exit composition, word animations (`classic-snap`, `aurora-smooth`, `whisper-soft`, `karaoke-wipe`, `none`), and continuous drift (`hold-drift`, `whisper-drift`, `none`) strictly from `resolveCueStyle` with **zero `templateId` rendering reads** and single-weight bundled font faux-bold protection (`cormorant` `500`, `times` `400`).
+  - `remotion/studio/Scene.tsx` (+ `web-match.ts`): Dispatches `isProjectV2(project)` cleanly between untouched `SceneV1` and `SceneV2`, loading bundled fonts via `FONT_CAPABILITIES`, gating `RequireLyricFont` on visibility + `renderRange`, rendering explicit `backgroundDefaults`, passing `WebMatch` strategy through unmodified, and preserving stage history (`SharedLyricFlow`, `WhisperPast`, `aurora-trail`, `pinned`, `perspective`, and attached `sceneCues`).
+  - `remotion/studio/test/v2-preview-fixture.tsx`, `v2-browser.mjs`, `composable-renderer.test.mjs`: Added isolated V2 Player browser harness and unit suite (fixed `wordColor` suppression on grapheme entrances without `karaoke-wipe` in `3459177`).
+- **Task 7 — Server Schema Boundary (`5e0adc7`, `remotion/studio/server.mjs`, `remotion/studio/test/server-v2.test.mjs`):**
+  - Updated `POST /api/render` upload validation to dispatch strictly by explicit `version` (`version === 2 -> validateProjectV2` with zero V1 fallback; `undefined | 1 -> validateProject`; others -> HTTP `400`) and check `project.style.strategy === 'web-match'` on `videoTrack` cue clipping.
+- **Verification Summary (all run after final code edit):**
+  - `npm run studio:check`: `tsc --noEmit` + **368 / 368** Node tests passed (`0` failed, `0` skipped).
+  - `npm run studio:build`: Vite `7.3.8` built `2332` modules in `1.24s`.
+  - `composable-renderer-live.mjs`: **17 / 17** live DOM/pixel assertions passed across all 15 cross-template matrix scenarios; preliminary V1-vs-V2 `renderStill` comparison achieved **26 / 27** exact `0`-pixel RGB matches (`diffPx = 0`, `maxDelta = 0` across all 25 native frames + portrait `web-match`, and `maxDelta = 3`, `meanAbsDelta = 0.0614` on `web-match-landscape` from untouched `WebMatch` filter/grain gradient dithering).
+  - `export-v2-live.mjs`: **3 / 3** real worker `POST /api/render` V2 MP4 exports passed strict `assertIs1080Master({ strict: true })` (`1920x1080`, `h264`, `yuv420p`, `bt709/bt709/bt709`, audio/silent stream verification, `renderRange` clipping, single-use download `404` cleanup).
+  - Baseline V1 regressions (`p1-fades-live`, `mixed-flow-live`, `drift-transition-live`, `segment-fonts-live`, `p2-motion-live`, `session-v2-browser-e2e`, `timeline-e2e`): all **PASS**.
+  - Protected files (`master-avc.mjs`, `App.tsx`, `session.mjs`, `project.mjs`, `effects.mjs`, `EffectsPanel.tsx`, `package.json`): **0** modifications.
