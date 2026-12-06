@@ -89,6 +89,12 @@ class RequestError extends Error {
   }
 }
 
+class JobBudgetTimeout extends RequestError {
+  constructor() {
+    super(504, 'The export exceeded the whole-job time budget.');
+  }
+}
+
 async function parseUpload(req, res) {
   if (!req.is('multipart/form-data')) {
     throw new RequestError(415, 'Send the project as multipart form data.');
@@ -278,11 +284,18 @@ async function normalizeAudio(audio, project, workspace, signal, onProgress) {
   return target;
 }
 
-// Synchronous publication claim. Node runs this and the cancel handler on one
-// thread, so exactly one of them wins: a claimed job rejects later cancels,
-// and an already-aborted job never starts the rename.
+function expireJobBudget(job) {
+  if (job.publishing || job.finalizing || job.controller.signal.aborted) return;
+  job.finalizing = true;
+  job.controller.abort(new JobBudgetTimeout());
+}
+
+// Publication and cancellation both enforce the deadline before accepting
+// work, even if the event loop has yet to service the watchdog timer.
 function claimPublication(job) {
-  if (!job || job.publishing || job.status !== 'running' || job.controller.signal.aborted) return false;
+  if (!job) return false;
+  if (performance.now() >= job.budgetDeadlineMs) expireJobBudget(job);
+  if (job.publishing || job.finalizing || job.status !== 'running' || job.controller.signal.aborted) return false;
   job.publishing = true;
   return true;
 }
@@ -886,14 +899,8 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     // committed master is never converted into a failure. The abort reason is
     // a RequestError, so the failure keeps its 504 contract and settles as
     // 'failed', never as a user cancellation.
-    const budgetTimeout = new RequestError(504, 'The export exceeded the whole-job time budget.');
-    let budgetExpired = false;
-    const budgetTimer = setTimeout(() => {
-      if (job.publishing || job.finalizing || job.controller.signal.aborted) return;
-      budgetExpired = true;
-      job.finalizing = true;
-      job.controller.abort(budgetTimeout);
-    }, Math.max(0, job.budgetDeadlineMs - performance.now()));
+    const budgetTimer = setTimeout(() => expireJobBudget(job),
+      Math.max(0, Math.ceil(job.budgetDeadlineMs - performance.now())));
     budgetTimer.unref?.();
     const report = (update) => {
       if (job.status !== 'running') return;
@@ -990,8 +997,11 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       // 'failed' status and its own error contract even though the signal was
       // aborted. The failure-finalization guard still closes cancellation
       // acceptance before cleanup starts.
+      const reason = job.controller.signal.reason;
+      const budgetExpired = reason instanceof JobBudgetTimeout;
+      const failure = budgetExpired ? reason : error;
       const cancelled = job.controller.signal.aborted && !job.publishing && !budgetExpired;
-      if (!cancelled && !(error instanceof RequestError)) console.error('Studio render failed:', error);
+      if (!cancelled && !(failure instanceof RequestError)) console.error('Studio render failed:', failure);
       // The outcome is decided now; close cancellation acceptance before
       // awaiting cleanup so a late cancel can't flip the job to `cancelled`
       // or keep the slot busy while the result is already settled.
@@ -1001,7 +1011,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.phase = job.status;
       job.finishedAtMs = Date.now();
       if (!cancelled) {
-        job.error = error instanceof RequestError ? error.message
+        job.error = failure instanceof RequestError ? failure.message
           : 'Could not render the video. Check the Studio server logs.';
       }
       retireJob(job);
@@ -1120,6 +1130,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     if (!sameOriginRequest(req)) return res.status(403).json({error: 'Open Studio locally to cancel a render.'});
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({error: 'That render job no longer exists.'});
+    if (performance.now() >= job.budgetDeadlineMs) expireJobBudget(job);
     if (job.publishing || job.status !== 'running' || job.finalizing) return res.status(409).json({error: 'That render already finished.'});
     job.controller.abort();
     res.json({id: job.id, status: 'cancelling'});

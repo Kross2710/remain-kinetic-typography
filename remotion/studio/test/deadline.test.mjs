@@ -479,3 +479,37 @@ test('J: budget expiry immediately closes cancellation before teardown finishes'
   const job = await waitForStatus(base, jobId, 'failed');
   assert.match(job.error ?? '', /whole-job time budget/);
 });
+
+test('J: a delayed budget timer cannot allow a late publication claim', async (t) => {
+  const base = await studio(t, {
+    masterHooks: {onStage(stage, {job, signal}) {
+      if (stage !== 'before-publish') return;
+      // Model a deadline that has passed while its timer callback is pending.
+      // The timer remains scheduled at the original deadline, so only the
+      // synchronous publication boundary can observe this expiry.
+      job.budgetDeadlineMs = performance.now() - 1;
+      assert.equal(signal.aborted, false);
+    }},
+  });
+  const jobId = await startJob(base, form(project(3)));
+  const job = await waitForStatus(base, jobId, 'failed');
+  assert.match(job.error, /whole-job time budget/);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+  assert.ok(await startJob(base, form(project(3))), 'the render slot is immediately reusable');
+});
+
+test('J: a delayed budget timer cannot allow a late cancellation', async (t) => {
+  const held = hold('before-publish');
+  t.after(held.release);
+  const base = await studio(t, {masterHooks: {onStage: held.onStage}});
+  const jobId = await startJob(base, form(project(3)));
+  const {job, signal} = await readyOrTimeout(held, 8000, 'before-publish');
+  job.budgetDeadlineMs = performance.now() - 1;
+  assert.equal(signal.aborted, false);
+  const response = await cancel(base, jobId);
+  held.release();
+  assert.equal(response.status, 409);
+  const failed = await waitForStatus(base, jobId, 'failed');
+  assert.match(failed.error, /whole-job time budget/);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+});

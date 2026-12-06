@@ -16,7 +16,13 @@ The real export fixture is a 30-frame legacy video with AAC on a 60-frame timeli
 
 From `remotion/`, `node --test --test-name-pattern='legacy selected range' studio/test/master.test.mjs` reproduced both silent-boundary failures before the fix. All seven test results passed afterward, including the one-frame overlap and soundtrack controls for both present and missing audio.
 
-## Synchronous deadline acceptance — pending
+## Synchronous deadline acceptance — verified
+
+The timer was the only code that could expire a job. Publication and cancellation now compare the same monotonic deadline before accepting, and share the watchdog's timeout transition. A prior cancel, publication claim, or failure finalization keeps its outcome.
+
+`node --test --test-name-pattern='delayed budget timer' studio/test/deadline.test.mjs` reproduced both gaps before the fix. The late publication settled as `done` and the late cancellation returned HTTP 200. The tests make the recorded deadline overdue while leaving the watchdog callback pending. Both now settle as timeout failures, and the late cancel and attempted download return HTTP 409. A separate real event-loop delay crossed a four-second budget by about 42 ms before the publication claim and also resulted in a timeout with HTTP 409 for the download.
+
+`node --test studio/test/deadline.test.mjs` passed all 23 tests, including both first-winner controls, timer cleanup, and immediate slot reuse.
 
 ## H.264 VUI validation — pending
 
