@@ -10,6 +10,7 @@ import {basename, dirname, join, resolve} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import express from 'express';
+import {assertMasterAvcConfig} from './master-avc.mjs';
 import {FPS, MAX_SECONDS, clipCues, validateProject} from './project.mjs';
 import {clipSpans, videoTrackFrames} from './video-track.mjs';
 const host = '127.0.0.1';
@@ -317,6 +318,7 @@ function probeOptions(file, options = {}) {
     signal: options.signal ?? new AbortController().signal,
     timeoutMs: options.timeoutMs ?? probeTimeoutMs,
     captureStdout: true,
+    maxStdoutBytes: options.maxStdoutBytes,
   };
 }
 
@@ -391,9 +393,9 @@ export async function expectedExportAudio(project, sources = {}, options = {}) {
 // Task 07 activated this contract on every production export (see the
 // `strict: true` argument in upscaleClip).
 //
-// Note which of the three signalling paths ffprobe actually reads. An MP4 carries
-// colour in a `colr/nclx` box, and ffprobe reports that box when it is present;
-// it falls back to the H.264 VUI only when the box is absent. Only the filter
+// MP4 carries colour in a `colr/nclx` box, and ffprobe reports that box when it is
+// present. It falls back to the H.264 VUI when the box is absent. Strict
+// validation also reads each SPS in the AVC configuration independently. Only the filter
 // graph's output frame properties reach that box — the generic
 // -color_primaries/-color_trc output options and -x264-params both write the VUI
 // and neither touches `nclx`. That is why upscaleVideoFilter ends with setparams:
@@ -442,11 +444,18 @@ export function assertStrictMasterMetadata(video) {
 // helper's comment for the Task 07 activation point.
 export async function assertIs1080Master(file, expected = {}, options = {}) {
   options.signal?.throwIfAborted();
+  const strict = options.strict === true;
+  const videoFields = 'codec_name,codec_type,width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration';
+  const avcFields = strict ? ',codec_tag_string,extradata_size,extradata' : '';
   const parsed = await readProbe(file, [
+    ...(strict ? ['-show_data'] : []),
     '-count_frames', '-show_entries',
-    'stream=codec_name,codec_type,width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,sample_aspect_ratio,avg_frame_rate,r_frame_rate,nb_read_frames,duration:format=format_name,duration',
+    `stream=${videoFields}${avcFields}:format=format_name,duration`,
     '-of', 'json',
-  ], {signal: options.signal, timeoutMs: options.timeoutMs ?? validateTimeMs(expected.frames ?? 0)});
+  ], {signal: options.signal, timeoutMs: options.timeoutMs ?? validateTimeMs(expected.frames ?? 0),
+    // Including extradata in the existing probe adds no second process or scan.
+    maxStdoutBytes: strict ? 64 * 1024 : undefined});
+  options.signal?.throwIfAborted();
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
   const video = streams.find((stream) => stream.codec_type === 'video');
   const audio = streams.find((stream) => stream.codec_type === 'audio');
@@ -459,11 +468,16 @@ export async function assertIs1080Master(file, expected = {}, options = {}) {
   if (video.pix_fmt !== 'yuv420p' || video.color_range !== 'tv') {
     throw new RequestError(422, 'The upscaled video is not limited-range yuv420p.');
   }
-  if (options.strict === true) {
+  if (strict) {
     // Strict mode replaces the lenient SAR check below: it rejects missing,
     // unspecified and malformed SAR as well as non-square ratios, and adds the
     // bt709 matrix/primaries/transfer requirements.
     assertStrictMasterMetadata(video);
+    try {
+      assertMasterAvcConfig(video);
+    } catch (error) {
+      throw new RequestError(422, error.message);
+    }
   } else {
     const sar = video.sample_aspect_ratio;
     if (sar != null && sar !== 'N/A' && sar !== '1:1' && sar !== '1/1') {
@@ -659,7 +673,7 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       '-protocol_whitelist', 'file',
       '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
       '-vf', upscaleVideoFilter({fullRange}),
-      '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      '-c:v', 'libx264', '-tag:v', 'avc1', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
       '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
       // The generic options above are silently dropped by libx264 on current
       // FFmpeg generations, which leaves the VUI with bt709 matrix but
@@ -668,7 +682,9 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       // this command already requires. Verified with `-bsf:v trace_headers`,
       // not just ffprobe. The generic options stay: on builds that honour them
       // both paths agree on bt709.
-      '-x264-params', 'colormatrix=bt709:colorprim=bt709:transfer=bt709',
+      // Keep SPS/PPS in avcC so the strict check covers the encoder's active
+      // parameter sets without scanning samples for in-band changes.
+      '-x264-params', 'colormatrix=bt709:colorprim=bt709:transfer=bt709:repeat-headers=0',
       ...audioArgs,
       '-movflags', '+faststart', output,
       '-progress', 'pipe:1',
@@ -1283,7 +1299,8 @@ async function runRenderer({inputProps, frameRange, gpu, outputLocation, workspa
   }
 }
 
-export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false, onStdoutLine, stallMs, startupTimeoutMs, lastProgressAt}) {
+export function runProcess(command, args, {workspace, signal, timeoutMs, onProgressLine, writeOutput, captureStdout = false,
+  maxStdoutBytes = Infinity, onStdoutLine, stallMs, startupTimeoutMs, lastProgressAt}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
@@ -1299,8 +1316,17 @@ export function runProcess(command, args, {workspace, signal, timeoutMs, onProgr
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8192); });
     if (captureStdout) {
+      let stdoutBytes = 0;
       child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stdout.on('data', (chunk) => {
+        if (failure) return;
+        stdoutBytes += Buffer.byteLength(chunk);
+        if (stdoutBytes > maxStdoutBytes) {
+          stop(new Error('Studio subprocess exceeded the stdout capture limit'));
+          return;
+        }
+        stdout += chunk;
+      });
     }
     if (onProgressLine || onStdoutLine) {
       child.stdout.setEncoding('utf8');

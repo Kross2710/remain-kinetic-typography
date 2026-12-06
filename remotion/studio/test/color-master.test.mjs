@@ -23,11 +23,12 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
-import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import test, {after} from 'node:test';
+import {assertMasterAvcConfig} from '../master-avc.mjs';
 import {assertIs1080Master, assertStrictMasterMetadata, runProcess, upscaleVideoFilter} from '../server.mjs';
 
 // Express's sendFile rejects any path with a hidden segment; os.tmpdir() can be
@@ -227,8 +228,8 @@ async function studio(t, options = {}) {
   return `http://${address}:${port}`;
 }
 
-async function exportWith(t, {render, value = project, tag}) {
-  const base = await studio(t, {render});
+async function exportWith(t, {render, value = project, masterHooks, cleanupJob}) {
+  const base = await studio(t, {render, masterHooks, cleanupJob});
   const data = new FormData();
   data.set('project', JSON.stringify(value));
   const response = await fetch(`${base}/api/render`, {method: 'POST', body: data});
@@ -258,7 +259,6 @@ async function landscapeMaster(t) {
   const native = join(scratch, 'patch-native.mp4');
   await writePatchNative(native);
   const {base, jobId, job} = await exportWith(t, {
-    tag: 'landscape',
     render: async (renderJob) => {
       await copyFile(native, renderJob.outputLocation);
     },
@@ -295,6 +295,51 @@ async function nclxBox(path) {
     matrix: bytes.readUInt16BE(start + 8),
     fullRange: bytes[start + 10],
   };
+}
+
+async function traceVui(path) {
+  const {stderr} = await exec('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'info', '-i', path,
+    '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', 'trace_headers', '-frames:v', '1', '-f', 'null', '-']);
+  const field = (name) => {
+    const match = stderr.match(new RegExp(`\\b${name}\\s+[01]+\\s+=\\s+(\\d+)`));
+    assert.ok(match, `no VUI field ${name}`);
+    return Number(match[1]);
+  };
+  return {
+    primaries: field('colour_primaries'), transfer: field('transfer_characteristics'),
+    matrix: field('matrix_coefficients'), fullRange: field('video_full_range_flag'),
+  };
+}
+
+const bt709Limited = {primaries: 1, transfer: 1, matrix: 1, fullRange: 0};
+async function writeVuiConflict(source, output, changes) {
+  const {primaries, transfer, matrix, fullRange} = {...bt709Limited, ...changes};
+  await exec('ffmpeg', ['-v', 'error', '-y', '-i', source, '-map', '0:v:0', '-c:v', 'copy',
+    '-bsf:v', `h264_metadata=colour_primaries=${primaries}:transfer_characteristics=${transfer}:matrix_coefficients=${matrix}:video_full_range_flag=${fullRange}`,
+    '-movflags', '+faststart+write_colr', output]);
+  // Some muxer versions propagate the new VUI into colr. Pin the independent
+  // container fields so the test always exercises the masking conflict.
+  const bytes = await readFile(output);
+  const nclx = bytes.indexOf(Buffer.from('colrnclx'));
+  assert.ok(nclx >= 0, 'the conflicting candidate needs a colr/nclx box');
+  for (const offset of [8, 10, 12]) bytes.writeUInt16BE(1, nclx + offset);
+  bytes[nclx + 14] = 0;
+  await writeFile(output, bytes);
+}
+
+function avcBoxStart(bytes) {
+  const start = bytes.indexOf(Buffer.from('avcC'));
+  assert.ok(start >= 4, 'the fixture needs an avcC box');
+  return start;
+}
+
+function avcConfig(bytes) {
+  const start = avcBoxStart(bytes);
+  return bytes.subarray(start + 4, start - 4 + bytes.readUInt32BE(start - 4));
+}
+
+function probeAvc(config) {
+  return {codec_tag_string: 'avc1', extradata_size: config.length, extradata: `00000000: ${config.toString('hex')}`};
 }
 
 // ---------------------------------------------------------------------------
@@ -379,23 +424,7 @@ test('the container, the bitstream and ffprobe agree on the colour declaration',
   assert.deepEqual([video.color_space, video.color_primaries, video.color_transfer],
     ['bt709', 'bt709', 'bt709']);
 
-  const {stderr} = await exec('ffmpeg', ['-hide_banner', '-nostdin', '-i', path,
-    '-c:v', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-']).catch((error) => error);
-  const vui = String(stderr ?? '').split('\n').filter((line) =>
-    /colour_primaries|transfer_characteristics|matrix_coefficients|video_full_range_flag/.test(line));
-  assert.ok(vui.length >= 4, `trace_headers reported no VUI colour lines:\n${String(stderr).slice(0, 400)}`);
-  // trace_headers prints `<name>  <hex bits> = <decimal>`; the decimal is the code.
-  const vuiField = (name) => {
-    const line = vui.find((entry) => entry.includes(name));
-    assert.ok(line, `no VUI line for ${name}`);
-    const value = line.match(/=\s*(\d+)\s*$/);
-    assert.ok(value, `cannot read ${name} from: ${line}`);
-    return Number(value[1]);
-  };
-  assert.equal(vuiField('video_full_range_flag'), 0);
-  assert.equal(vuiField('colour_primaries'), 1);
-  assert.equal(vuiField('transfer_characteristics'), 1);
-  assert.equal(vuiField('matrix_coefficients'), 1);
+  assert.deepEqual(await traceVui(path), bt709Limited);
 
   const native = join(scratch, 'patch-native.mp4');
   assert.equal(await nclxBox(native), null,
@@ -407,6 +436,101 @@ test('the published master satisfies the strict production contract', async (t) 
   // The same predicate upscaleClip runs before publication.
   assertStrictMasterMetadata(video);
   await assertIs1080Master(path, {fps: 30, frames: 1}, {strict: true});
+});
+
+test('strict AVC validation rejects VUI masked by correct MP4 color metadata', async (t) => {
+  const {path} = await landscapeMaster(t);
+  for (const [name, changes, error] of [
+    ['transfer', {transfer: 13}, /H\.264 SPS.*transfer characteristic/i],
+    ['matrix', {matrix: 6}, /H\.264 SPS.*color matrix/i],
+    ['primaries', {primaries: 6}, /H\.264 SPS.*color primaries/i],
+    ['range', {fullRange: 1}, /limited.range/i],
+  ]) {
+    await t.test(name, async () => {
+      const output = join(scratch, `vui-${name}.mp4`);
+      await writeVuiConflict(path, output, changes);
+      assert.deepEqual(await nclxBox(output), bt709Limited);
+      assert.deepEqual(await traceVui(output), {...bt709Limited, ...changes});
+      assertStrictMasterMetadata(await probeVideo(output));
+      const config = avcConfig(await readFile(output));
+      assert.throws(() => assertMasterAvcConfig(probeAvc(config)), error);
+      await assert.rejects(assertIs1080Master(output, {fps: 30, frames: 1}, {strict: true}),
+        (failure) => failure.status === 422 && error.test(failure.message));
+    });
+  }
+});
+
+test('strict AVC validation rejects an avc3 sample entry', async (t) => {
+  const {path} = await landscapeMaster(t);
+  const output = join(scratch, 'avc3.mp4');
+  await exec('ffmpeg', ['-v', 'error', '-y', '-i', path, '-map', '0:v:0', '-c:v', 'copy', '-tag:v', 'avc3', output]);
+  await assertIs1080Master(output, {fps: 30, frames: 1});
+  await assert.rejects(assertIs1080Master(output, {fps: 30, frames: 1}, {strict: true}), /avc1/i);
+});
+
+test('strict AVC validation fails closed on missing or malformed configuration', async (t) => {
+  const {path} = await landscapeMaster(t);
+  const bytes = await readFile(path);
+  const config = avcConfig(bytes);
+  const noSps = Buffer.from(config);
+  noSps[5] = 0xe0;
+  assert.throws(() => assertMasterAvcConfig({codec_tag_string: 'avc1'}), /AVC decoder configuration/);
+  for (const malformed of [noSps, config.subarray(0, 9), config.subarray(0, 8 + config.readUInt16BE(6))]) {
+    assert.throws(() => assertMasterAvcConfig(probeAvc(malformed)), /AVC decoder configuration/);
+  }
+  const output = join(scratch, 'missing-avcc.mp4');
+  bytes.write('free', avcBoxStart(bytes), 'ascii');
+  await writeFile(output, bytes);
+  await assert.rejects(assertIs1080Master(output, {fps: 30, frames: 1}, {strict: true}),
+    (failure) => failure.status === 422);
+});
+
+test('strict AVC validation checks every configured SPS', async (t) => {
+  const {path} = await landscapeMaster(t);
+  const second = join(scratch, 'second-sps.mp4');
+  const conflicting = join(scratch, 'second-sps-conflict.mp4');
+  await exec('ffmpeg', ['-v', 'error', '-y', '-i', path, '-frames:v', '1', '-c:v', 'libx264',
+    '-x264-params', 'sps-id=1:colorprim=bt709:transfer=bt709:colormatrix=bt709', second]);
+  await writeVuiConflict(second, conflicting, {transfer: 13});
+
+  const firstConfig = avcConfig(await readFile(path));
+  const spsEnd = (config) => 8 + config.readUInt16BE(6);
+  const combinedConfig = async (secondFile) => {
+    const secondConfig = avcConfig(await readFile(secondFile));
+    const combined = Buffer.concat([firstConfig.subarray(0, spsEnd(firstConfig)),
+      secondConfig.subarray(6, spsEnd(secondConfig)), firstConfig.subarray(spsEnd(firstConfig))]);
+    combined[5] = 0xe2;
+    return probeAvc(combined);
+  };
+  assert.doesNotThrow(() => assertMasterAvcConfig(probeAvc(firstConfig)));
+  const matching = await combinedConfig(second);
+  assert.doesNotThrow(() => assertMasterAvcConfig(matching));
+  const mismatch = await combinedConfig(conflicting);
+  assert.throws(() => assertMasterAvcConfig(mismatch), /H\.264 SPS.*transfer characteristic/i);
+});
+
+test('a conflicting AVC master cannot be published or replace the valid render', async (t) => {
+  const {path} = await landscapeMaster(t);
+  const conflict = join(scratch, 'conflicting-candidate.mp4');
+  await writeVuiConflict(path, conflict, {transfer: 13, matrix: 6});
+  let previousOutput;
+  let remainingFiles;
+  const {base, jobId, job} = await exportWith(t, {
+    render: ({outputLocation}) => copyFile(path, outputLocation),
+    masterHooks: {onStage: (stage, {output}) => stage === 'validate' ? copyFile(conflict, output) : undefined},
+    cleanupJob: async ({dir, outputLocation, status}) => {
+      if (status === 'running') {
+        previousOutput = await readFile(outputLocation);
+        remainingFiles = await readdir(dir);
+      }
+      await rm(dir, {recursive: true, force: true});
+    },
+  });
+  assert.equal(job.status, 'failed', job.error ?? '');
+  assert.match(job.error, /H\.264 SPS.*transfer characteristic/i);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+  assert.deepEqual(previousOutput, await readFile(path));
+  assert.deepEqual(remainingFiles, ['clip.mp4']);
 });
 
 // ---------------------------------------------------------------------------
@@ -549,7 +673,6 @@ test('a grayscale gradient spans limited range without clipping', async (t) => {
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '0', '-pix_fmt', 'yuv420p',
     '-color_range', 'tv', '-x264-params', 'colorprim=bt709:transfer=iec61966-2-1', native]);
   const {base, jobId, job} = await exportWith(t, {
-    tag: 'gradient',
     render: async (renderJob) => {
       await copyFile(native, renderJob.outputLocation);
     },
@@ -640,7 +763,6 @@ test('a portrait export pads with limited-range black and keeps the contract', a
   const native = join(scratch, 'portrait-native.mp4');
   await writePatchNative(native, {size: '720x1280', patches: [['red', 0xff0000], ['mid-gray', 0x808080]]});
   const {base, jobId, job} = await exportWith(t, {
-    tag: 'portrait',
     value: {...project, width: 720, height: 1280},
     render: async (renderJob) => {
       await copyFile(native, renderJob.outputLocation);
