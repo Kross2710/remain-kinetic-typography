@@ -400,12 +400,23 @@ test('J: a budget expiry after the publication claim never converts a committed 
 });
 
 test('J: a budget expiry just before the publication claim fails the job', async (t) => {
+  // The budget has to outlast the whole pre-publication pipeline, because this
+  // test holds the job at the LAST stage before the claim: probe-audio,
+  // probe-video, upscale and validate all run for real against a 320x180 mock.
+  // Measured on this host, from job start to before-publish: ~0.83s unloaded and
+  // up to ~2.7s while the rest of the suite runs concurrently. The 1.5s budget
+  // this test used to carry was calibrated against the pre-Task-07 upscale chain;
+  // the sRGB->Rec.709 transfer conversion roughly doubled that stage (~0.27s ->
+  // ~0.53s for 30 frames), which left the job expiring before it ever reached
+  // the stage under test. 6s is ~2.2x the worst observed pipeline duration, so
+  // the budget expires during the hold instead of during the pipeline — which is
+  // what this test is actually about.
   const held = hold('before-publish');
   t.after(() => held.release());
-  const base = await studio(t, {jobBudgetMs: 1500, masterHooks: {onStage: held.onStage}});
+  const base = await studio(t, {jobBudgetMs: 6000, masterHooks: {onStage: held.onStage}});
   const jobId = await startJob(base, form(project(30)));
   await readyOrTimeout(held, 8000, 'before-publish');
-  await delay(1700); // the budget expires while publication is NOT yet claimed
+  await delay(6200); // the budget expires while publication is NOT yet claimed
   held.release();
   const job = await waitForStatus(base, jobId, 'failed');
   assert.match(job.error ?? '', /whole-job time budget/);

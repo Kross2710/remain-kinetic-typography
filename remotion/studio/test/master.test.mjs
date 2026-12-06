@@ -37,7 +37,13 @@ async function encode(path, {size = '320x180', frames = 3, pix = 'yuv420p', rang
     ...(vf ? ['-vf', vf] : []),
     '-c:v', codec, '-preset', 'veryfast', '-pix_fmt', pix,
     ...(range === 'tv'
-      ? ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+      ? // Mirrors the production upscale: on current FFmpeg generations the
+        // generic -color_primaries/-color_trc options never reach the x264 VUI,
+        // so a fixture that wants to be a conforming master must also pass the
+        // encoder-private parameters. Without them a substituted "valid" master
+        // is rejected for its missing primaries before any other check runs.
+        ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+          '-x264-params', 'colormatrix=bt709:colorprim=bt709:transfer=bt709']
       : range ? ['-color_range', range] : []),
     ...(audio ? ['-c:a', acodec, '-b:a', '256k', '-ac', '2', '-ar', '48000', '-shortest'] : []),
     path,
@@ -49,6 +55,20 @@ async function probe(path) {
     '-count_frames', '-of', 'json', path]);
   return JSON.parse(stdout);
 }
+
+// Round 5B / Task 07: the master is a limited-range Rec.709 encode of an sRGB
+// render, so its code values are deliberately NOT the source's code values —
+// authored mid gray 128 lands at 115. The fixtures below are full-range and carry
+// no transfer tag, which is the case the production chain resolves by treating the
+// render as sRGB (the native Remotion render declares transfer=iec61966-2-1, and
+// color-master.test.mjs carries the independent target tables, the tolerances and
+// the negative controls). These two functions are the smallest transcription of
+// that reference needed to say what a converted master must contain.
+const srgbEotf = (e) => (e <= 0.04045 ? e / 12.92 : ((e + 0.055) / 1.055) ** 2.4);
+// BT.709 s3 switches the OETF to linear below L = 0.018 — not at the EOTF's 0.081,
+// which is the inverse curve's knee and a different number.
+const rec709Oetf = (e) => (e < 0.018 ? 4.5 * e : 1.099 * e ** 0.45 - 0.099);
+const rec709Code = (rgb) => rgb.map((v) => Math.round(255 * rec709Oetf(srgbEotf(v / 255))));
 
 test('master validation rejects a bad file and accepts limited-range H.264', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'remain-master-'));
@@ -407,9 +427,10 @@ test('cleanup failure while cancelling still ends cancelled and releases the slo
 });
 
 test('full-range video is converted to limited yuv420p and AAC is preserved', async (t) => {
+  const authored = '0x101010';
   const base = await studio(t, {render: async (job) => {
     await encode(job.outputLocation, {
-      size: '1280x720', frames: 3, pix: 'yuvj420p', range: 'pc', audio: true,
+      size: '1280x720', frames: 3, pix: 'yuvj420p', range: 'pc', audio: true, color: authored,
     });
   }});
   const jobId = await startJob(base, {...project, ...wide});
@@ -434,7 +455,15 @@ test('full-range video is converted to limited yuv420p and AAC is preserved', as
     assert.ok(audioDuration <= videoDuration + 0.08, `audio padding ${audioDuration - videoDuration}`);
     const {stdout} = await exec('ffmpeg', ['-v', 'error', '-i', path, '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], {encoding: 'buffer', maxBuffer: 64});
     const pixel = [...stdout.subarray(0, 3)];
-    assert.ok(pixel.every((channel) => channel >= 8 && channel <= 28), `converted near-black became ${pixel}`);
+    // The old 8..28 band asserted that a near-black round-tripped through the
+    // range conversion. Converting the transfer gives that up on purpose: what
+    // has to survive is the authored colour, read as the Rec.709 the master
+    // declares. Authored 0x101010 is sRGB 16, whose Rec.709 equivalent is 6.
+    const value = Number(authored);
+    const expected = rec709Code([(value >> 16) & 255, (value >> 8) & 255, value & 255]);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(Math.abs(pixel[i] - expected[i]) <= 4, `converted ${authored} became ${pixel}, expected ${expected}`);
+    }
   } finally {
     await rm(path, {force: true});
   }
@@ -452,11 +481,17 @@ test('ffprobe validation times out instead of hanging', async () => {
 });
 
 test('portrait 720x1280 full-range video upscales with square pixels and black pillarboxes', async (t) => {
+  // The fixture is encoded lossily (encode() leaves libx264 at its default CRF),
+  // so it is written twice from the same arguments — once for the server, once
+  // here to read its pixels back. Comparing the master against the authored hex
+  // would charge the fixture's own round-trip error to the conversion.
+  const dir = await mkdtemp(join(tmpdir(), 'remain-portrait-src-'));
+  const nativeFile = join(dir, 'native.mp4');
+  const source = {size: '720x1280', frames: 3, pix: 'yuvj420p', range: 'pc', audio: true, color: '0x20d030'};
   const base = await studio(t, {render: async (job) => {
-    await encode(job.outputLocation, {
-      size: '720x1280', frames: 3, pix: 'yuvj420p', range: 'pc', audio: true, color: '0x20d030',
-    });
+    await encode(job.outputLocation, source);
   }});
+  await encode(nativeFile, source);
   const jobId = await startJob(base, {...project, width: 720, height: 1280});
   await waitFor(base, jobId, 'done');
   const response = await fetch(`${base}/api/render/jobs/${jobId}/file`);
@@ -479,10 +514,17 @@ test('portrait 720x1280 full-range video upscales with square pixels and black p
     const pillarbox = await sample(10, 10);
     const center = await sample(960, 540);
     assert.ok(pillarbox.every((c) => c <= 3), `pillarbox should be black, got ${pillarbox}`);
-    assert.ok(Math.abs(center[0] - 32) <= 5 && Math.abs(center[1] - 208) <= 5 && Math.abs(center[2] - 48) <= 5,
-      `portrait content shifted color: ${center}`);
+    const {stdout: srcStdout} = await exec('ffmpeg', ['-v', 'error', '-i', nativeFile, '-frames:v', '1',
+      '-vf', 'format=rgb24,crop=1:1:360:640', '-f', 'rawvideo', 'pipe:1'], {encoding: 'buffer', maxBuffer: 64});
+    const srcRgb = [...srcStdout.subarray(0, 3)];
+    const expected = rec709Code(srcRgb);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(Math.abs(center[i] - expected[i]) <= 5,
+        `portrait content shifted color: source ${srcRgb} -> master ${center}, expected ${expected}`);
+    }
   } finally {
     await rm(path, {force: true});
+    await rm(dir, {recursive: true, force: true});
   }
 });
 
@@ -519,9 +561,15 @@ test('full-range to limited-range color fidelity across luminance, saturated col
       const {stdout: outStdout} = await exec('ffmpeg', ['-v', 'error', '-i', outPath, '-frames:v', '1',
         '-vf', 'format=rgb24,crop=1:1:960:540', '-f', 'rawvideo', 'pipe:1'], {encoding: 'buffer', maxBuffer: 64});
       const outRgb = [...outStdout.subarray(0, 3)];
+      // The master is compared against the Rec.709 encoding of the source, not
+      // against the source itself: converting the transfer is a pixel change by
+      // design, so echoing the source code values back is no longer fidelity.
+      // Tolerance 4 is unchanged from when this table was written; the worst
+      // deviation it now sees across these seven fixtures is 3 code values.
+      const expected = rec709Code(expectedRgb);
       for (let i = 0; i < 3; i++) {
-        assert.ok(Math.abs(outRgb[i] - srcRgb[i]) <= 4, `${name}: source ${srcRgb} -> master ${outRgb}`);
-        assert.ok(Math.abs(outRgb[i] - expectedRgb[i]) <= 4, `${name}: expected ${expectedRgb} -> master ${outRgb}`);
+        assert.ok(Math.abs(outRgb[i] - expected[i]) <= 4,
+          `${name}: source ${srcRgb} -> master ${outRgb}, expected ${expected}`);
       }
     }
     nextSource = {
@@ -537,10 +585,17 @@ test('full-range to limited-range color fidelity across luminance, saturated col
     const lumaAt = (x) => Math.round((row[x * 3] + row[x * 3 + 1] + row[x * 3 + 2]) / 3);
     assert.ok(lumaAt(12) <= 10, `gradient dark end clipped: ${lumaAt(12)}`);
     assert.ok(lumaAt(1908) >= 245, `gradient bright end clipped: ${lumaAt(1908)}`);
+    // The old `> prev + 25` step floor was calibrated to a ramp that came through
+    // unchanged. Converting the transfer compresses the dark end, so equal steps
+    // in the source are no longer equal steps in the master. Anchor the ramp to
+    // the contract instead: its midpoint has to be mid gray as Rec.709 reads it,
+    // and it has to keep rising. color-master.test.mjs carries the rigorous
+    // gradient test against authored values.
+    assert.ok(Math.abs(lumaAt(960) - 115) <= 4, `gradient midpoint is not Rec.709 mid gray: ${lumaAt(960)}`);
     let prev = lumaAt(30);
     for (const x of [320, 640, 960, 1280, 1600, 1890]) {
       const cur = lumaAt(x);
-      assert.ok(cur > prev + 25, `gradient not monotonic across x=${x}: ${prev} -> ${cur}`);
+      assert.ok(cur > prev, `gradient not monotonic across x=${x}: ${prev} -> ${cur}`);
       prev = cur;
     }
   } finally {

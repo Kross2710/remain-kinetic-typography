@@ -374,13 +374,18 @@ export async function expectedExportAudio(project, sources = {}, options = {}) {
 // pixel-format, range, rate, count, duration and audio checks stay in
 // assertIs1080Master, which runs this helper when `strict` is set.
 //
-// ACTIVATION POINT (Task 07): production exports are NOT validated with this
-// contract yet. On current FFmpeg generations the upscale's -color_primaries
-// and -color_trc options do not reach the x264 VUI, so real masters signal
-// bt709 matrix only (or, on the production defect, an sRGB transfer) and every
-// current export would be rejected. Task 07 must correct the conversion AND
-// the signaling, then pass `strict: true` at the assertIs1080Master call in
-// upscaleClip. Do not weaken this contract to accommodate the interim defect.
+// Task 07 activated this contract on every production export (see the
+// `strict: true` argument in upscaleClip).
+//
+// Note which of the three signalling paths ffprobe actually reads. An MP4 carries
+// colour in a `colr/nclx` box, and ffprobe reports that box when it is present;
+// it falls back to the H.264 VUI only when the box is absent. Only the filter
+// graph's output frame properties reach that box — the generic
+// -color_primaries/-color_trc output options and -x264-params both write the VUI
+// and neither touches `nclx`. That is why upscaleVideoFilter ends with setparams:
+// it restates the frame properties the upscale produced so the container says
+// what the pixels say. Do not weaken the contract to accommodate a build that
+// drops the signaling; fix the filter graph and the encoder arguments instead.
 export function assertStrictMasterMetadata(video) {
   const sar = video?.sample_aspect_ratio;
   if (sar == null || sar === 'N/A' || sar === '') {
@@ -480,6 +485,93 @@ export async function assertIs1080Master(file, expected = {}, options = {}) {
   }
 }
 
+//
+// Colour contract (Round 5B Task 07). A native Remotion render is limited-range
+// yuv420p with sRGB transfer, BT.709 primaries, and the matrix left unspecified;
+// the container carries no `colr` box at all, so ffprobe reads those values from
+// the bitstream VUI. Three properties therefore have to change before the file
+// can honestly be labelled BT.709: the transfer curve, the matrix, and the
+// declaration itself. upscaleVideoFilter does all three.
+//
+// The transfer conversion is a pixel change, not a relabelling. The composition is
+// authored and rasterised in sRGB; sRGB and Rec.709 share identical primaries but
+// different curves, so a file that holds sRGB values while claiming Rec.709
+// renders roughly 23% too bright at midtones. The Rec.709 OETF moves sRGB mid
+// grey from 128 to 115 and dark grey from 64 to 48 — that is the intended shift,
+// and it is why the master's pixels, the filter graph's frame properties, the x264
+// VUI and the MP4 `nclx` box can all say bt709 at once.
+//
+// The matrix conversion must stay anchored by `scale`'s explicit
+// `out_color_matrix=bt709`. Measured on a controlled patch sheet: with that hint
+// present the chain lands within 1.34 code values of an independent sRGB-EOTF →
+// Rec.709-OETF → BT.709-matrix → limited-range reference; with it removed the
+// automatic RGB→YUV step falls back to BT.601 and red measures 81 instead of 62 —
+// a 27.63-level error that the trailing setparams would still label bt709. That
+// is precisely the metadata-only outcome this contract exists to prevent, so the
+// anchor is load-bearing and `studio/test/color-master.test.mjs` pins the pixels
+// rather than the arguments.
+//
+// The generic `-color_range tv -colorspace bt709` output options and the
+// `-x264-params` VUI arguments are redundant while the filter graph is correct,
+// and dropping any of them changes neither pixels nor `nclx`. They stay as
+// defence in depth: the VUI is what a player reads when the box is missing, and a
+// build whose scale filter ignores `out_color_matrix` would fall back to the
+// output stream's tags. Nothing here depends on an optional library — `scale`,
+// `format`, `lutrgb`, `pad`, `setsar` and `setparams` are all core filters, so
+// this works on any FFmpeg with libavfilter, which the command already requires.
+//
+// sRGB transfer -> Rec.709 transfer as one lutrgb expression, evaluated per code
+// value into a 256-entry table.
+//
+// Two knees, both from the defining standards, and both easy to get wrong:
+//   - sRGB's EOTF is defined on NORMALIZED input, so the code value is divided by
+//     255 before the 0.04045 test. Writing `val/12.92` instead of `val/255/12.92`
+//     multiplies the linear segment by 19.74 and breaks the curve exactly at the
+//     knee (code value 10) while leaving every brighter value correct.
+//   - Rec.709's OETF switches from its 4.5L segment to the power segment at
+//     L = 0.018 (BT.709 section 3). Using any other breakpoint leaves a step of up
+//     to 2.5 code values around authored sRGB 24-36.
+//
+// The expression contains commas and semicolons, both of which are filter-graph
+// separators, so it is always passed inside single quotes — see SRGB_TO_REC709_RGB.
+const SRGB_TO_REC709 = 'st(0, if(lte(val/255, 0.04045), val/255/12.92, ' +
+  'pow((val/255+0.055)/1.055, 2.4))); ' +
+  'st(0, if(lt(ld(0), 0.018), 4.5*ld(0), ' +
+  '1.099*pow(ld(0), 0.45)-0.099)); ' +
+  '255*ld(0)';
+const SRGB_TO_REC709_RGB = ['r', 'g', 'b']
+  .map((channel) => `${channel}='${SRGB_TO_REC709}'`)
+  .join(':');
+
+// The upscale filtergraph as one comma-joined string. Exported so the regression
+// tests drive the same chain production drives instead of a copy that can drift:
+// a fixture that spells the chain differently silently stops exercising it.
+//
+// Order matters in three places:
+//   - `scale` runs the Lanczos resize AND the matrix/range conversion, in one
+//     explicit step, and sets the frame's colour properties for everything after.
+//     Its `out_color_matrix=bt709` is what stops the later automatic RGB→YUV
+//     conversion from defaulting to BT.601.
+//   - The transfer conversion happens AFTER the resize. Converting first and then
+//     resizing makes Lanczos ring on the converted RGB and measured 0.85 levels
+//     worse on the saturated and cinematic-preset patches.
+//   - `pad` runs after `format=yuv420p`, so the letterbox bars are filled with
+//     limited-range black (Y=16), not full-range black, which would clip against
+//     the master's own range.
+// `setparams` converts nothing; it restates the properties so the MP4 `nclx` box
+// agrees with the pixels and with the VUI.
+export function upscaleVideoFilter({fullRange = false} = {}) {
+  return [
+    `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv:out_color_matrix=bt709`,
+    'format=gbrp',
+    `lutrgb=${SRGB_TO_REC709_RGB}`,
+    'format=yuv420p',
+    'pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black',
+    'setsar=1',
+    'setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+  ].join(',');
+}
+
 // The render happens at the project's native resolution so fonts and type stay
 // sharp at the target size. The deliverable is a 1920x1080 master: scale up with
 // Lanczos, keep the aspect ratio and pad to black when the project is not 16:9,
@@ -552,9 +644,17 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
       '-protocol_whitelist', 'file',
       '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf', `scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=${fullRange ? 'pc' : 'tv'}:out_range=tv:out_color_matrix=bt709,format=yuv420p,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`,
+      '-vf', upscaleVideoFilter({fullRange}),
       '-c:v', 'libx264', '-crf', '17', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
       '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+      // The generic options above are silently dropped by libx264 on current
+      // FFmpeg generations, which leaves the VUI with bt709 matrix but
+      // unspecified primaries and transfer. -x264-params is the encoder-private
+      // path that actually reaches the bitstream; it needs only libx264, which
+      // this command already requires. Verified with `-bsf:v trace_headers`,
+      // not just ffprobe. The generic options stay: on builds that honour them
+      // both paths agree on bt709.
+      '-x264-params', 'colormatrix=bt709:colorprim=bt709:transfer=bt709',
       ...audioArgs,
       '-movflags', '+faststart', output,
       '-progress', 'pipe:1',
@@ -571,12 +671,11 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
     report({phase: 'validate', progress: 0, renderedFrames: null, totalFrames: null, etaMs: null});
     await stage('validate', context);
     signal.throwIfAborted();
-    // Task 07 activation point: pass `strict: true` here once the upscale
-    // converts to and signals true BT.709 pixels on every export path. The
-    // strict contract is deliberately inactive today — current masters leave
-    // primaries/transfer unspecified (or signal sRGB on the production defect),
-    // so activating it now would reject every real export. See
-    // assertStrictMasterMetadata's comment; do not add an interim bypass.
+    // Strict master metadata contract (Round 5B Task 06/07). Activated now that
+    // the upscale signals bt709 matrix, primaries and transfer into the x264 VUI
+    // and declares square pixels. A master that fails here is never published:
+    // the throw lands in the catch below, which removes the temporary file and
+    // leaves the previous clip.mp4 untouched.
     await assertIs1080Master(output, {
       fps: FPS,
       frames: job?.expectedFrames,
@@ -584,7 +683,7 @@ async function upscaleClip(input, workspace, signal, job, hooks = {}) {
       // Required audio must survive the upscale; when the composition needs no
       // audio, the output's own streams stay authoritative (legacy behavior).
       audio: job?.expectedAudio === true || Boolean(audioCodec),
-    }, {signal, timeoutMs: hooks.validateTimeoutMs ?? validateTimeMs(totalFrames ?? 0)});
+    }, {signal, strict: true, timeoutMs: hooks.validateTimeoutMs ?? validateTimeMs(totalFrames ?? 0)});
     await stage('before-publish', context);
     signal.throwIfAborted();
     if (job && !claimPublication(job)) {
