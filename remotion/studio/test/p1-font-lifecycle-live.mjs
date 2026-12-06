@@ -212,6 +212,16 @@ test('fully overridden project awaits only effective cue fonts',()=>scenario(asy
   assert.deepEqual(done.handles,[]);
 }));
 
+test('preview awaits a font used beyond the configured export range',()=>scenario(async h=>{
+  await h.show({...project('classic',[null,'hk97']),renderRange:{startFrame:0,endFrame:15}});
+  const state=await h.snapshot('off-range cue must still be ready for preview seeks');
+  assert.equal(state.loads.length,1);
+  assert.match(state.loads[0].descriptor,/HK97 Serif/);
+  assert.equal(state.handles.length,1);
+  await h.settle(0);
+  assert.deepEqual((await h.snapshot('preview font ready')).handles,[]);
+}));
+
 try{
   await mkdir(output,{recursive:true});
   const executablePath=(await ensureBrowser()).path;

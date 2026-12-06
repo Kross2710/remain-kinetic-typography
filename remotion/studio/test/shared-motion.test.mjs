@@ -24,6 +24,15 @@ test('motion settings survive project JSON and API validation without changing l
   assert.deepEqual(validateEffect(PRESETS.classic),PRESETS.classic);
 });
 
+test('fade is opt-in and round-trips as true or omitted',()=>{
+  const project={width:720,height:1280,durationInFrames:60,cues:[]};
+  const roundTrip=effect=>parseProjectFile(serializeProject({project:{...project,effect}})).effect;
+  assert.equal(Object.hasOwn(roundTrip(PRESETS.classic),'fade'),false);
+  assert.equal(roundTrip(PRESETS.hk97).fade,true);
+  assert.equal(roundTrip(PRESETS['indie-rnb']).fade,true);
+  assert.throws(()=>roundTrip({...PRESETS.hk97,fade:false}),/hiệu ứng chữ không hợp lệ/i);
+});
+
 test('rejects unknown motion ids, non-booleans, per-line flow',()=>{
   assert.throws(()=>validateEffect(make('classic',{wipe:'true'})),/chuyển động/i);
   assert.throws(()=>validateEffect(make('classic',{custom:true})),/chuyển động/i);
