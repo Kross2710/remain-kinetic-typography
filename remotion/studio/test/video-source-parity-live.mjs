@@ -44,8 +44,11 @@ try {
   const file = await (await download).path();
   const rendered = [...ffmpeg(['-i', file, '-vf', sample, '-an', '-f', 'rawvideo', '-'])];
   assert.equal(rendered.length, 3, 'The half-open trim exports one composition frame');
-  console.log(`24fps source trim [1,2): preview RGB ${preview}; export RGB ${rendered}`);
-  assert.ok(rendered.every((channel, i) => Math.abs(channel - preview[i]) <= 2), 'Export must show the same source frame as preview');
+  const srgbEotf = e => (e <= 0.04045 ? e / 12.92 : ((e + 0.055) / 1.055) ** 2.4);
+  const rec709Oetf = l => (l < 0.018 ? 4.5 * l : 1.099 * (l ** 0.45) - 0.099);
+  const expected = preview.map(v => Math.round(255 * rec709Oetf(srgbEotf(v / 255))));
+  console.log(`24fps source trim [1,2): preview RGB ${preview}; expected Rec.709 ${expected}; export RGB ${rendered}`);
+  assert.ok(rendered.every((channel, i) => Math.abs(channel - expected[i]) <= 2), 'Export must show the same source frame as preview (under BT.709 transfer)');
 } finally {
   await browser?.close();
   if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

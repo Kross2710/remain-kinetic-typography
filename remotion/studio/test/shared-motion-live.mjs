@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
-import {startStudioServer} from '../server.mjs';
+import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-shared-motion-'));
 await mkdir(out,{recursive:true});
@@ -154,7 +154,7 @@ try{
     assert.equal(streams[1]?.codec_name,'aac');
     // Bring the native-resolution preview to the 1920x1080 master size with the
     // exact same filter the export uses, so the pixel comparison is apples-to-apples.
-    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black','-frames:v','1','-threads:v','1',target);
+    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf',upscaleVideoFilter({fullRange:true}),'-frames:v','1','-threads:v','1',target);
     const rgb=path=>ff('-i',path,'-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-');
     for(const frame of samples){
       const png=join(out,`shared-mp4-${frame}.png`);

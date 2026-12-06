@@ -19,7 +19,7 @@ import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
-import {startStudioServer} from '../server.mjs';
+import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-drift-only-'));
 await mkdir(out,{recursive:true});
@@ -124,7 +124,7 @@ try{
     const {width,height}=streams[0];
     assert.deepEqual({width,height},{width:1920,height:1080});
     const ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{maxBuffer:16*1024*1024});
-    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1','-frames:v','1','-threads:v','1',target);
+    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf',upscaleVideoFilter({fullRange:true}),'-frames:v','1','-threads:v','1',target);
     const rgb=path=>ff('-i',path,'-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-');
     for(const frame of samples){
       const png=join(out,`drift-mp4-${frame}.png`);

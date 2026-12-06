@@ -9,7 +9,7 @@ import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
 import {FPS, importLyrics} from '../project.mjs';
-import {startStudioServer} from '../server.mjs';
+import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-whisper-'));
 const mode=process.argv[3] ?? 'verify';
@@ -155,7 +155,7 @@ try {
     await seek(31);
     assert.equal(await trail.evaluate(el=>el.style.transform),poseBefore,'Mixed preset handoff must sample the last visible frame');
     const mp4=await render('whisper',{...p,cues:loaded.cues});
-    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black','-frames:v','1','-threads:v','1',target);
+    const upscaleTo1080=(path,target)=>ff('-i',path,'-vf',upscaleVideoFilter({fullRange:true}),'-frames:v','1','-threads:v','1',target);
     for(const frame of samples){
       const file=join(out,`whisper-mp4-f${frame}.png`);
       ff('-i',mp4,'-vf',`select=eq(n\\,${frame-p.renderRange.startFrame})`,'-frames:v','1','-threads:v','1',file);
