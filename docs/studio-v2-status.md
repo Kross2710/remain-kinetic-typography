@@ -120,7 +120,7 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | Phase | Description | Status |
 |---|---|---|
 | **Phase 0** | Baseline verification, test inventory, screenshots, and Phase 1A plan | **Complete** |
-| **Phase 1A** | Pure composable style registry, templates, font capabilities, and resolver | **Pending authorization** — [studio-v2-phase-1a-plan.md](./studio-v2-phase-1a-plan.md) |
+| **Phase 1A** | Pure composable style registry, templates, font capabilities, and resolver | **Complete** — [studio-v2-phase-1a-plan.md](./studio-v2-phase-1a-plan.md) |
 | **Phase 1B** | V2 schema (`version: 2`), one-way V1 import, Undo/Redo, `remain-studio-v2` isolation, server boundary audit | Pending |
 | **Phase 2A** | Opt-in unified native composable renderer (`ComposableLyricLine`) alongside legacy verification hooks | Pending |
 | **Phase 2B** | Legacy preset equivalence, font loading, preview-vs-export parity, and retired-V1 test replacement | Pending |
@@ -129,3 +129,22 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 5** | Left Library dock (Media, Lyrics, Templates/FX, Project + V1 backup export) | Pending |
 | **Phase 6** | Center Preview & Contextual Collapsible Composable Inspector | Pending |
 | **Phase 7** | Multi-track Timeline polish, debounced waveform, E2E updates, and final BT.709 1080p master verification | Pending |
+
+---
+
+## 4. Phase 1A Completion Report (Pure Style Registry & Resolution)
+
+Phase 1A implemented the pure ESM runtime modules, matching `.d.mts` TypeScript contracts, and automated tests without altering any active runtime code path or legacy behavior:
+
+- **Runtime & Type Modules (`remotion/studio/`):**
+  - `font-capabilities.mjs` + `font-capabilities.d.mts`: Canonical font capability registry (`serif`, `sans`, `mono`, `cormorant`, `times`), bundled italic-only descriptors matching `Scene.tsx`, and `resolveFontCapability`.
+  - `effect-registry.mjs` + `effect-registry.d.mts`: Discriminated `StageSlot`, `EntranceSlot`, `ExitSlot`, `WordAnimSlot`, `ContinuousSlot`, strict partial `SlotOverride<T>`, bounds-validated slot builders (`createCompleteSlot`, `buildCompleteSlot`, `validateCompleteSlot`, `validateSlotOverride`), `DEFAULT_BACKGROUND_CONFIG`, and `validateBackgroundDefaults`.
+  - `style-templates.mjs` + `style-templates.d.mts`: Deeply frozen `STYLE_TEMPLATES` (`classic`, `aurora`, `whisper`, `indie-rnb`, `hk97`, `web-match`) with explicit `backgroundDefaults`, `cloneStyle`, `cloneTemplateStyle`, `validateProjectStyle`, and `isTemplateCustomized`.
+  - `style-resolve.mjs` + `style-resolve.d.mts`: Pure `resolveSlot`, `resolveHookEntrance`, `resolveCueStyle`, `validateCueStyleOverride`, `diffStyleToOverride`, and `resetOverridePath`, emitting shared compatibility flags and diagnostics (`WEB_MATCH_STRATEGY`, `FONT_ITALIC_ONLY`, `FLOW_AUTO_PINNED`, `TIMING_OVERRIDES_STAGE_HISTORY`, `STAGE_SUPERSEDES_TRAIL`, `INK_REQUIRES_HOOK`, `WORD_EMPHASIS_INACTIVE`) without branching on `templateId`.
+- **Unit & Compile-Time Type Tests (`remotion/studio/test/`):**
+  - `style-templates.test.mjs`, `effect-registry.test.mjs`, `style-resolve.test.mjs`, and `style-types.test.ts` (with `@ts-expect-error` assertions on `SlotOverride` and `CueStyleOverride`).
+- **Notes & Decisions Recorded for Phase 1B:**
+  1. `backgroundDefaults` and `stage` remain strictly project-level (`CueStyleOverride` rejects `stage`, `strategy`, and `backgroundDefaults`).
+  2. Switching `strategy` to `'web-match'` retains customized native typography, appearance, layout, and effect slots for round-trip return to `'native'`, while emitting `WEB_MATCH_STRATEGY`.
+  3. Changing a slot `id` in an override performs atomic replacement from `EFFECT_REGISTRY` defaults + valid override params rather than merging parameters across effect types; `hookEntrance: null` and `hookEntrance: { id: 'none' }` both disable `hookEntrance` cleanly.
+  4. Phase 1B remains next to implement V2 project schema (`version: 2`), `remain-studio-v2` IndexedDB isolation, one-way V1 migration + backup preservation, Undo/Redo history integration, and the server export boundary audit.
