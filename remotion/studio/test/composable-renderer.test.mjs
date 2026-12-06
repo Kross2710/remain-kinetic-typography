@@ -124,6 +124,21 @@ test('ink-reveal + karaoke-wipe and whisper-grapheme + karaoke-wipe share graphe
   });
   assert.equal(wgState.whisperGraphemeActive, true);
   assert.ok(wgState.words[0].glyphs.every((g) => g.opacity !== undefined && g.wipeFill !== undefined));
+
+  // Whisper grapheme + whisper-soft (without karaoke-wipe) retains word color highlighting
+  const whisperSoftHook = cloneTemplateStyle('whisper');
+  const wsHookState = computeComposableLineState({
+    cue: hookCue,
+    resolvedCue: resolveCueStyle(whisperSoftHook, hookCue),
+    time: 0.2,
+    end: 2.0,
+    fps: 30,
+    scale: 720,
+    height: 1280,
+  });
+  assert.equal(wsHookState.whisperGraphemeActive, true);
+  assert.ok(wsHookState.words[0].colorMix > 0.5);
+  assert.ok(wsHookState.words[0].glyphs.every((g) => g.wipeFill === undefined));
 });
 
 test('bundled single-weight fonts never receive synthetic bold 700 while system fonts keep emphasis bold', () => {

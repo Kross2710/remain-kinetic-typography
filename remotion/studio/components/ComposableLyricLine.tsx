@@ -49,6 +49,7 @@ export function ComposableLyricLine({
 
   const colorRange: [string, string] = [state.color, state.accent];
   const colorDiscrete = effective.wordAnim.id === 'classic-snap';
+  const isKaraokeWipe = effective.wordAnim.id === 'karaoke-wipe';
 
   return (
     <div
@@ -85,7 +86,7 @@ export function ComposableLyricLine({
       }}
     >
       {state.words.map((word, i) => {
-        const wordColor = word.glyphs
+        const wordColor = isKaraokeWipe
           ? state.color
           : colorDiscrete
             ? word.colorMix >= 0.5
