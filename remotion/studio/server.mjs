@@ -888,8 +888,9 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
     const budgetTimeout = new RequestError(504, 'The export exceeded the whole-job time budget.');
     let budgetExpired = false;
     const budgetTimer = setTimeout(() => {
-      if (job.publishing) return;
+      if (job.publishing || job.finalizing || job.controller.signal.aborted) return;
       budgetExpired = true;
+      job.finalizing = true;
       job.controller.abort(budgetTimeout);
     }, Math.max(0, job.budgetDeadlineMs - performance.now()));
     budgetTimer.unref?.();
@@ -983,6 +984,7 @@ export async function startStudioServer({port = process.env.PORT ?? 4317,
       job.timer = setTimeout(() => void disposeJob(job), outputTtlMs);
       job.timer.unref?.();
     } catch (error) {
+      clearTimeout(budgetTimer);
       // A budget expiry is a timeout, not a user cancellation: it keeps the
       // 'failed' status and its own error contract even though the signal was
       // aborted. The failure-finalization guard still closes cancellation
