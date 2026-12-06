@@ -653,3 +653,151 @@ test('atomic V2 replacement retains previous commit on error and handles unavail
   assert.equal(v2Session.readJobIdV2(throwing), null);
   assert.doesNotThrow(() => v2Session.forgetJobIdV2(throwing));
 });
+
+test('Step 0: metadata-only migration retry never overwrites newer V2 user media decisions', async () => {
+  const seedMetadataOnly = async (factory) => {
+    const cues = makeCues();
+    await seedRealV1Session(factory, {
+      project: makeV1LegacyProject({
+        cues,
+        videoTrack: [clipRef('c1'), clipRef('c2')],
+      }),
+      media: {
+        audio: { name: 'v1-song.mp3', seconds: 10, blob: makeBlob('v1-audio-bytes') },
+        video: { name: 'v1-bg.mp4', seconds: 10, blob: makeBlob('v1-video-bytes') },
+      },
+      clips: {
+        c1: { name: 'clip-1.mp4', seconds: 4, blob: makeBlob('v1-clip-1'), version: 'v1-c1' },
+        c2: { name: 'clip-2.mp4', seconds: 4, blob: makeBlob('v1-clip-2'), version: 'v1-c2' },
+      },
+    });
+    const db = await v2Session.openStudioDbV2(factory);
+    const initial = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory,
+      v2Db: db,
+      estimateQuota: async () => ({ sufficient: false, availableBytes: 0, requiredBytes: 100 }),
+    });
+    assert.equal(initial.status, 'completed-metadata-only');
+    return db;
+  };
+
+  // 1 & 2 & 3 & 4: Replaced audio (new name + same name), removed video, relinked clip (new blob + renamed), deleted clip.
+  const factory1 = new IDBFactory();
+  const db1 = await seedMetadataOnly(factory1);
+  try {
+    const loaded1 = await v2Session.loadSessionV2(db1);
+    const project1 = v2Project.parseProjectFileV2(loaded1.record.json);
+    // Delete clip c2, rename c1 to relinked-c1.mp4.
+    project1.videoTrack = [{ ...project1.videoTrack[0], name: 'relinked-c1.mp4' }];
+    const rec1 = v2Session.buildSessionRecordV2({
+      project: project1,
+      length: project1.durationInFrames,
+      media: { audio: 'v2-replaced.mp3', video: null },
+    });
+    const save1 = await v2Session.saveSessionV2(db1, {
+      record: rec1,
+      media: {
+        audio: { name: 'v2-replaced.mp3', seconds: 12, blob: makeBlob('v2-audio-bytes') },
+        video: null,
+      },
+      clips: {
+        c1: { name: 'relinked-c1.mp4', seconds: 5, blob: makeBlob('v2-clip-1-bytes'), version: 'v2-c1' },
+      },
+      expectedWriteId: loaded1.writeId,
+    });
+    assert.equal(save1.committed, true);
+
+    const retry1 = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory1,
+      v2Db: db1,
+      allowMediaRetry: true,
+    });
+    assert.equal(retry1.status, 'completed');
+    assert.equal(retry1.quotaExceeded, false);
+    assert.deepEqual(retry1.missingMedia, { audio: null, video: null, clipIds: [] });
+
+    const final1 = await v2Session.loadSessionV2(db1);
+    const parsed1 = v2Project.parseProjectFileV2(final1.record.json);
+    assert.deepEqual(parsed1.media, { audio: 'v2-replaced.mp3', video: null });
+    assert.equal(await final1.media.audio.blob.text(), 'v2-audio-bytes');
+    assert.equal(final1.media.video, null);
+    assert.equal(await final1.clips.c1.blob.text(), 'v2-clip-1-bytes');
+    assert.equal(final1.clips.c2, undefined);
+    assert.deepEqual(await storedKeys(db1, v2Session.MEDIA_STORE_V2), ['audio', 'clip:c1']);
+  } finally {
+    db1.close();
+  }
+
+  // Same-filename replacement & metadata-only relink (renamed clip without blob yet) also stay protected.
+  const factorySame = new IDBFactory();
+  const dbSame = await seedMetadataOnly(factorySame);
+  try {
+    const loadedSame = await v2Session.loadSessionV2(dbSame);
+    const projectSame = v2Project.parseProjectFileV2(loadedSame.record.json);
+    projectSame.videoTrack = [{ ...projectSame.videoTrack[0], name: 'clip-1-v2.mp4' }];
+    const recSame = v2Session.buildSessionRecordV2({
+      project: projectSame,
+      length: projectSame.durationInFrames,
+      media: { audio: 'v1-song.mp3', video: null },
+    });
+    await v2Session.saveSessionV2(dbSame, {
+      record: recSame,
+      media: {
+        audio: { name: 'v1-song.mp3', seconds: 10, blob: makeBlob('v2-same-name-audio') },
+        video: null,
+      },
+      expectedWriteId: loadedSame.writeId,
+    });
+    const retrySame = await v2Session.migrateV1SessionToV2({
+      indexedDB: factorySame,
+      v2Db: dbSame,
+      allowMediaRetry: true,
+    });
+    assert.equal(retrySame.status, 'completed');
+    const afterSame = await v2Session.loadSessionV2(dbSame);
+    assert.equal(await afterSame.media.audio.blob.text(), 'v2-same-name-audio');
+    assert.equal(afterSame.clips.c1, undefined);
+    assert.deepEqual(retrySame.missingMedia, { audio: null, video: null, clipIds: ['c1'] });
+  } finally {
+    dbSame.close();
+  }
+
+  // 5: Concurrent media change during retry rejects retry cleanly and preserves winner's media.
+  const factoryRace = new IDBFactory();
+  const dbRaceA = await seedMetadataOnly(factoryRace);
+  const dbRaceB = await v2Session.openStudioDbV2(factoryRace);
+  try {
+    const raceOutcome = await v2Session.migrateV1SessionToV2({
+      indexedDB: factoryRace,
+      v2Db: dbRaceA,
+      allowMediaRetry: true,
+      hooks: {
+        async afterV1Read() {
+          const cur = await v2Session.loadSessionV2(dbRaceB);
+          const proj = v2Project.parseProjectFileV2(cur.record.json);
+          const rec = v2Session.buildSessionRecordV2({
+            project: proj,
+            length: proj.durationInFrames,
+            media: { audio: 'concurrent.mp3', video: null },
+          });
+          await v2Session.saveSessionV2(dbRaceB, {
+            record: rec,
+            media: {
+              audio: { name: 'concurrent.mp3', seconds: 9, blob: makeBlob('concurrent-audio') },
+              video: null,
+            },
+            expectedWriteId: cur.writeId,
+          });
+        },
+      },
+    });
+    assert.equal(raceOutcome.status, 'skipped-concurrent-winner');
+    assert.equal(raceOutcome.committed, false);
+    const winner = await v2Session.loadSessionV2(dbRaceB);
+    assert.equal(await winner.media.audio.blob.text(), 'concurrent-audio');
+    assert.equal(v2Project.parseProjectFileV2(winner.record.json).media.audio, 'concurrent.mp3');
+  } finally {
+    dbRaceA.close();
+    dbRaceB.close();
+  }
+});

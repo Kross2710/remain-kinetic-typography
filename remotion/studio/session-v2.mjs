@@ -65,6 +65,19 @@ function extractClipIds(project) {
   return new Set((project.videoTrack ?? []).map((clip) => clip.mediaId));
 }
 
+function collectClipNamesByMediaId(project) {
+  const byId = new Map();
+  for (const clip of project.videoTrack ?? []) {
+    let names = byId.get(clip.mediaId);
+    if (!names) {
+      names = new Set();
+      byId.set(clip.mediaId, names);
+    }
+    names.add(clip.name);
+  }
+  return byId;
+}
+
 function projectMediaName(value, kind) {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -726,23 +739,54 @@ export async function migrateV1SessionToV2({
         capturedRetryBaseWriteId = existingSession?.writeId ?? null;
       }
 
-      // On retry flow after user may already have edited styles in V2, keep active JSON!
+      // On retry flow after user may already have edited styles or media in V2, keep active JSON
+      // and never overwrite newer V2 user media decisions with stale V1 bytes or filenames.
       const targetJson = isRetryFlow && existingSession?.json ? existingSession.json : serializedV2Json;
       const targetProject = parseProjectFileV2(targetJson);
       const activeClipIds = extractClipIds(targetProject);
+      const v1ClipNames = isRetryFlow ? collectClipNamesByMediaId(migrated.project) : null;
+      const targetClipNames = isRetryFlow ? collectClipNamesByMediaId(targetProject) : null;
 
       const failedKinds = [];
       const failedClipIds = [];
-      let quotaExceeded = metadataOnly;
+      let quotaExceeded = false;
 
       const versions = new Map(Object.entries(existingSession?.attachmentVersions ?? {}));
       for (const [key, entry] of candidateEntries) {
-        if (isClipKey(key) && !activeClipIds.has(key.slice(CLIP_PREFIX.length))) {
-          continue;
+        const mediaKind = MEDIA_KINDS.find((kind) => MEDIA_KEYS[kind] === key);
+        if (isClipKey(key)) {
+          const clipId = key.slice(CLIP_PREFIX.length);
+          if (!activeClipIds.has(clipId)) {
+            continue;
+          }
+          if (isRetryFlow) {
+            const existingBlob = await requestResult(blobs.get(key));
+            if (existingBlob?.blob) {
+              continue;
+            }
+            const v1Names = v1ClipNames?.get(clipId);
+            const targetNames = targetClipNames?.get(clipId);
+            if (v1Names && targetNames && ![...targetNames].some((name) => v1Names.has(name))) {
+              continue;
+            }
+          }
+        } else if (mediaKind && isRetryFlow) {
+          const targetName = targetProject.media?.[mediaKind] ?? null;
+          const v1Name = migrated.project.media?.[mediaKind] ?? null;
+          if (typeof targetName !== 'string') {
+            continue;
+          }
+          if (typeof v1Name === 'string' && targetName !== v1Name) {
+            continue;
+          }
+          const existingBlob = await requestResult(blobs.get(key));
+          if (existingBlob?.blob) {
+            continue;
+          }
         }
         if (metadataOnly) {
           quotaExceeded = true;
-          if (MEDIA_KINDS.includes(key)) failedKinds.push(key);
+          if (mediaKind) failedKinds.push(mediaKind);
           else if (isClipKey(key)) failedClipIds.push(key.slice(CLIP_PREFIX.length));
           continue;
         }
@@ -751,7 +795,7 @@ export async function migrateV1SessionToV2({
           else versions.delete(key);
         } else {
           quotaExceeded = true;
-          if (MEDIA_KINDS.includes(key)) failedKinds.push(key);
+          if (mediaKind) failedKinds.push(mediaKind);
           else if (isClipKey(key)) failedClipIds.push(key.slice(CLIP_PREFIX.length));
           blobs.delete(key);
           versions.delete(key);
