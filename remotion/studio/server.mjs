@@ -337,9 +337,9 @@ export async function probeAudioCodec(file, options = {}) {
 // export inputs and the effective selected range — never from the renderer's
 // output. Mirrors the renderer's actual semantics (Scene.tsx, components/
 // VideoTrack.tsx): a soundtrack is always played and trimmed to the selected
-// range; the legacy video plays unmuted only without a soundtrack and only if
-// its normalized file carries an audio stream; a track clip contributes audio
-// only when unmuted, its source was uploaded, and its end-exclusive span
+// range; the legacy video plays unmuted only without a soundtrack, while its
+// sequence overlaps the range, and if its normalized file has audio. A track
+// clip contributes audio only when unmuted, its source was uploaded, and its end-exclusive span
 // meaningfully overlaps the selected range. An existing stream of silence is
 // still an audio stream — presence is decided by codec, never by loudness.
 // Probe failures propagate so the caller can fail loudly instead of guessing.
@@ -347,10 +347,11 @@ export async function expectedExportAudio(project, sources = {}, options = {}) {
   if (sources.audioPath) return true;
   const {videoPath, clipPaths = []} = sources;
   const probe = {signal: options.signal, timeoutMs: options.probeTimeoutMs ?? probeTimeoutMs};
-  if (videoPath && await probeAudioCodec(videoPath, probe)) return true;
+  const start = project.renderRange?.startFrame ?? 0;
+  const legacyEnd = project.videoDurationInFrames ?? project.durationInFrames;
+  if (videoPath && start < legacyEnd && await probeAudioCodec(videoPath, probe)) return true;
   const clips = project.videoTrack ?? [];
   if (!clips.length) return false;
-  const start = project.renderRange?.startFrame ?? 0;
   const end = project.renderRange?.endFrame ?? project.durationInFrames;
   const paths = new Map(clipPaths);
   for (const clip of clipSpans(clips)) {

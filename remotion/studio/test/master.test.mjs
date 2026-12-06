@@ -936,6 +936,37 @@ test('a legacy video with source audio rejects a silent native render', async (t
   assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
 });
 
+test('legacy selected range only requires audio from overlapping media', async (t) => {
+  const video = await mediaBlob({frames: 30, withAudio: true});
+  const soundtrack = await wavBlob(2);
+  const cases = [
+    {name: 'exact end boundary', startFrame: 30, endFrame: 42},
+    {name: 'entirely off-range', startFrame: 36, endFrame: 48},
+    {name: 'one-frame overlap preserves AAC', startFrame: 29, endFrame: 41, nativeAudio: true},
+    {name: 'one-frame overlap requires audio', startFrame: 29, endFrame: 41, shouldFail: true},
+    {name: 'off-range video with soundtrack preserves AAC', startFrame: 36, endFrame: 48, audio: soundtrack, nativeAudio: true},
+    {name: 'off-range video with soundtrack requires audio', startFrame: 36, endFrame: 48, audio: soundtrack, shouldFail: true},
+  ];
+  for (const {name, startFrame, endFrame, audio, nativeAudio, shouldFail} of cases) {
+    await t.test(name, async (t) => {
+      const base = await studio(t, {render: nativeAudio ? writeNativeAudio : writeNative});
+      const jobId = await startJob(base, {
+        ...project, durationInFrames: 60, videoDurationInFrames: 30, renderRange: {startFrame, endFrame},
+      }, {video, audio});
+      if (shouldFail) {
+        const job = await waitFor(base, jobId, 'failed');
+        assert.match(job.error, /missing the expected audio/i);
+        assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+      } else {
+        await waitFor(base, jobId, 'done');
+        const info = await probeMaster(t, base, jobId);
+        const audioCodecs = info.streams.filter((stream) => stream.codec_type === 'audio').map((stream) => stream.codec_name);
+        assert.deepEqual(audioCodecs, nativeAudio ? ['aac'] : []);
+      }
+    });
+  }
+});
+
 test('mixed audio keeps the required audio through the upscale', async (t) => {
   const base = await studio(t, {render: writeNativeAudio});
   const jobId = await startJob(base, project, {
