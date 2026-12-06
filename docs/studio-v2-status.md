@@ -120,8 +120,9 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | Phase | Description | Status |
 |---|---|---|
 | **Phase 0** | Baseline verification, test inventory, screenshots, and Phase 1A plan | **Complete** |
-| **Phase 1A** | Pure composable style registry, templates, font capabilities, and resolver | **Complete** — [studio-v2-phase-1a-plan.md](./studio-v2-phase-1a-plan.md) |
-| **Phase 1B** | V2 schema (`version: 2`), one-way V1 import, Undo/Redo, `remain-studio-v2` isolation, server boundary audit | Pending |
+| **Phase 1A** | Pure composable style registry, templates, font capabilities, and resolver | **Complete** (amended in `8585b93`) — [studio-v2-phase-1a-plan.md](./studio-v2-phase-1a-plan.md) |
+| **Phase 1B.1** | Canonical `version: 2` schema, serialization, one-way V1 migration, server audit | **Complete** |
+| **Phase 1B.2** | Isolated `remain-studio-v2` IndexedDB, crash/quota-safe V1 import, V2 Undo/Redo | **Pending authorization** — [studio-v2-phase-1b2-plan.md](./studio-v2-phase-1b2-plan.md) |
 | **Phase 2A** | Opt-in unified native composable renderer (`ComposableLyricLine`) alongside legacy verification hooks | Pending |
 | **Phase 2B** | Legacy preset equivalence, font loading, preview-vs-export parity, and retired-V1 test replacement | Pending |
 | **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | Pending |
@@ -143,8 +144,26 @@ Phase 1A implemented the pure ESM runtime modules, matching `.d.mts` TypeScript 
   - `style-resolve.mjs` + `style-resolve.d.mts`: Pure `resolveSlot`, `resolveHookEntrance`, `resolveCueStyle`, `validateCueStyleOverride`, `diffStyleToOverride`, and `resetOverridePath`, emitting shared compatibility flags and diagnostics (`WEB_MATCH_STRATEGY`, `FONT_ITALIC_ONLY`, `FLOW_AUTO_PINNED`, `TIMING_OVERRIDES_STAGE_HISTORY`, `STAGE_SUPERSEDES_TRAIL`, `INK_REQUIRES_HOOK`, `WORD_EMPHASIS_INACTIVE`) without branching on `templateId`.
 - **Unit & Compile-Time Type Tests (`remotion/studio/test/`):**
   - `style-templates.test.mjs`, `effect-registry.test.mjs`, `style-resolve.test.mjs`, and `style-types.test.ts` (with `@ts-expect-error` assertions on `SlotOverride` and `CueStyleOverride`).
-- **Notes & Decisions Recorded for Phase 1B:**
-  1. `backgroundDefaults` and `stage` remain strictly project-level (`CueStyleOverride` rejects `stage`, `strategy`, and `backgroundDefaults`).
-  2. Switching `strategy` to `'web-match'` retains customized native typography, appearance, layout, and effect slots for round-trip return to `'native'`, while emitting `WEB_MATCH_STRATEGY`.
-  3. Changing a slot `id` in an override performs atomic replacement from `EFFECT_REGISTRY` defaults + valid override params rather than merging parameters across effect types; `hookEntrance: null` and `hookEntrance: { id: 'none' }` both disable `hookEntrance` cleanly.
-  4. Phase 1B remains next to implement V2 project schema (`version: 2`), `remain-studio-v2` IndexedDB isolation, one-way V1 migration + backup preservation, Undo/Redo history integration, and the server export boundary audit.
+- **Step 0 Contract Discrepancies Resolved in Commit `8585b93`:**
+  1. `hold-drift` default `amountEm` corrected from `0.12` to `-0.18` (matching `shared-motion.mjs:10`, upward float over 6s smoothstep).
+  2. `karaoke-wipe` `ownedChannels` narrowed to `['grapheme-color']` and `ink-reveal` / `whisper-grapheme` `ownedChannels` narrowed to `['grapheme-opacity', 'grapheme-blur']` so `karaoke-wipe` composes cleanly on top of grapheme entrances without channel ownership conflict (`SharedTextMotion.tsx:31-33`, `Whisper.tsx:53`).
+  3. Three-way `hookEntrance` contract enforced across `resolveHookEntrance`, `resolveCueStyle`, `diffStyleToOverride`, and `isTemplateCustomized`: `undefined` inherits project hook entrance; `null` removes inherited hook entrance so hook cues fall back to normal `entrance`; `{ id: 'none' }` explicitly plays no entrance on hook cues (`hookEntranceApplied: true`, `effective.entrance = { id: 'none' }`).
+
+---
+
+## 5. Phase 1B.1 Completion Report & Server Schema-Boundary Audit
+
+Phase 1B.1 added canonical `version: 2` validation/serialization (`remotion/studio/project-v2.mjs` + `.d.mts`) and pure one-way V1-to-V2 migration (`remotion/studio/migrate-v1-to-v2.mjs` + `.d.mts`), keeping V1 runtime and storage completely untouched and unactivated:
+
+- **Canonical V2 Contract & Serialization (`project-v2.mjs`):**
+  - Requires `version: 2` and validated `style: ProjectStyle`; rejects legacy `effect`/`motion` shadow fields on both project and cue objects, unknown properties, project-only keys inside `cue.styleOverride`, and unsupported versions (`version !== 2`).
+  - Preserves all non-style domains (`width`, `height`, `durationInFrames`, `videoTrack`, `videoDurationInFrames`, `backgroundEffects` omission vs `[]` vs clips, `renderRange`, `sections`, `showSections`, `hook`, `words` with `confirmed`/`emphasis`, `perspective`, `attachment`, `timing`) and tri-state `media` (`undefined` omitted, `null` removed, `string` filename).
+- **Deterministic One-Way V1->V2 Migration (`migrate-v1-to-v2.mjs`):**
+  - Validates V1 input via baseline `validateProject` before migrating, returns `{ project, v1Snapshot, warnings }`, and leaves caller objects untouched.
+  - Preserves intentional ownership: full legacy `cue.effect` snapshots become complete per-line `styleOverride` objects (with `flowParticipation: 'pinned'` on `indie-rnb`/`hk97`), whereas `cue.motion`-only overrides stay sparse (`effects.*` only) so unrelated project edits propagate cleanly.
+  - Maps stale cinematic `motion` flags, `web-match` motion flags, `whisper` drift ignore semantics, and pixel `letterSpacing > 0` conversions with explicit warning codes (`MIGRATION_WARNING_CODES`).
+- **Server & Renderer Schema-Boundary Audit (Phase 2A Integration Prerequisites):**
+  - `remotion/studio/server.mjs:138` currently calls `validateProject(JSON.parse(rawProject))` directly (`POST /api/render`), which is V1-only and would ignore/strip V2 `style` and `cue.styleOverride`.
+  - `remotion/studio/server.mjs:166` checks `project.effect?.preset === 'web-match'` when trimming cues after `videoTrackFrames(project.videoTrack) < project.durationInFrames`; under V2 this boundary must check `project.style.strategy === 'web-match'` on server-validated `ProjectV2`.
+  - `expectedExportAudio` (`server.mjs:361-382`), `mediaEndSeconds` (`server.mjs:742-745`), video-track clip asset prep (`server.mjs:155-198`, `752-780`, `955-962`), `renderRange` worker slicing (`server.mjs:977-983`, `1421-1442`), `master-avc.mjs` (zero project references), and `WebMatch.tsx` / `web-match.ts` read only canonical timing/track/media/cue geometry and remain unchanged in V2, provided the server dispatches strict V1/V2 validation at upload rather than trusting client normalization.
+  - `remotion/studio/Scene.tsx` (`139-141`, `151-160`, `169-170`, `188-200`, `217-232`, `247`) and `render-entry.tsx` currently read `project.effect` and `cue.effect`; Phase 2A will route V2 projects through `resolveCueStyle` and `backgroundDefaults` while keeping V1 render parity verified first.
