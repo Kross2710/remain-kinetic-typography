@@ -994,7 +994,7 @@ export default function Studio() {
         <div className={'stage '+(wide?'wide':'tall')} ref={previewStage}>
           <div ref={stageRef} onPointerMove={moveDirectLyricDrag} onPointerUp={endDirectLyricDrag} onPointerCancel={e=>endDirectLyricDrag(e,true)} onLostPointerCapture={e=>endDirectLyricDrag(e,true)} style={{position:'relative',width:'100%',aspectRatio:`${project.width} / ${project.height}`}}>
             <Player ref={player} component={Scene} inputProps={inputProps} fps={FPS} durationInFrames={length} compositionWidth={project.width} compositionHeight={project.height} style={{width:'100%',height:'100%'}} controls={false} spaceKeyToPlayOrPause={false} acknowledgeRemotionLicense />
-            {(missingLegacyVideo||spans.some(span=>span.startFrame<=frame&&frame<span.endFrame&&missingSources.has(span.mediaId)))&&<div role="status" style={{position:'absolute',top:8,left:8,background:'#140f12',padding:'4px 8px'}}>Thiếu media</div>}
+            {(missingLegacyVideo||spans.some(span=>span.startFrame<=frame&&frame<span.endFrame&&missingSources.has(span.mediaId)))&&<div role="status" style={{position:'absolute',top:8,left:8,background:'var(--control)',padding:'4px 8px'}}>Thiếu media</div>}
             {perspectiveCue&&perspectiveLine!==null&&effect.preset!=='web-match'&&!playing&&<PerspectiveEditor key={perspectiveLine} focusOnlyMove={inspectorTab!=='effects'} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
           </div>
         </div>

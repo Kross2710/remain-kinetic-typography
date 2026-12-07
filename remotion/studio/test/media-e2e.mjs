@@ -30,7 +30,9 @@ try {
   assert.equal(await workspace.evaluate(el=>getComputedStyle(el).display),'grid');
   assert.equal(await workspace.evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),2);
   assert.equal(await page.getByLabel('Mốc đầu dòng (giây)').evaluate(el=>getComputedStyle(el.parentElement).display),'flex');
-  assert.equal(await exportButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(240, 177, 92)');
+  // Phase 3 design system: the primary action is the white --primary surface
+  // (#F4F4F5 = --ink) with dark text, replacing the retired warm amber accent.
+  assert.equal(await exportButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(244, 244, 245)');
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
   await page.locator('.filename').getByText('long-track.mp3',{exact:true}).waitFor();

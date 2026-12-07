@@ -10,7 +10,7 @@ export function TabsList({className,...props}:ComponentProps<typeof TabsPrimitiv
 }
 
 export function TabsTrigger({className,...props}:ComponentProps<typeof TabsPrimitive.Trigger>) {
-  return <TabsPrimitive.Trigger data-slot="tabs-trigger" className={cn('inline-flex min-h-[44px] flex-auto items-center justify-center rounded-sm border-transparent bg-transparent px-1 py-1 text-xs font-medium whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:border-primary/40 data-[state=active]:bg-background data-[state=active]:text-primary min-[781px]:min-h-9',className)} {...props}/>;
+  return <TabsPrimitive.Trigger data-slot="tabs-trigger" className={cn('inline-flex min-h-[44px] flex-auto items-center justify-center rounded-sm border-transparent bg-transparent px-1 py-1 text-xs font-medium whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:bg-background data-[state=active]:text-foreground min-[781px]:min-h-9',className)} {...props}/>;
 }
 
 export function TabsContent({className,...props}:ComponentProps<typeof TabsPrimitive.Content>) {

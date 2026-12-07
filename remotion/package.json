@@ -24,10 +24,13 @@
     "studio:e2e:media": "node studio/test/media-e2e.mjs",
     "studio:e2e:session": "node studio/test/session-e2e.mjs",
     "studio:e2e:session:edge": "node studio/test/session-edge-e2e.mjs",
+    "studio:e2e:isolation": "node studio/test/preview-isolation-e2e.mjs",
+    "studio:e2e:primitives": "node studio/test/primitives-e2e.mjs",
     "studio:dev": "node studio/server.mjs --dev"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "1.4.1",
+    "@radix-ui/react-collapsible": "1.2.3",
     "@radix-ui/react-dialog": "1.3.1",
     "@radix-ui/react-progress": "1.2.1",
     "@radix-ui/react-slot": "1.5.0",
@@ -45,6 +48,7 @@
     "lucide-react": "1.85.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "react-resizable-panels": "4.27.1",
     "remotion": "4.0.540",
     "tailwind-merge": "3.7.1",
     "zod": "4.6.7"

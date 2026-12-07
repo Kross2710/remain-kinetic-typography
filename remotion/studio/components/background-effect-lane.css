@@ -32,13 +32,13 @@
 }
 .background-effect-palette [data-kind='lyric-shade'],
 .background-effect-row[data-kind='lyric-shade'] {
-  --effect-edge: #c89765;
-  --effect-fill: #49321c;
+  --effect-edge: var(--muted);
+  --effect-fill: var(--hover);
 }
 .background-effect-palette [data-kind='whisper-atmosphere'],
 .background-effect-row[data-kind='whisper-atmosphere'] {
-  --effect-edge: #83b5c0;
-  --effect-fill: #23434c;
+  --effect-edge: var(--subtle);
+  --effect-fill: var(--control);
 }
 .background-effect-block { position: absolute; inset-block: 1px; min-width: 0; }
 .background-effect-block[data-selected],.background-effect-block:focus-within { z-index: 1; }

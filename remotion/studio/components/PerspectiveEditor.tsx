@@ -158,7 +158,9 @@ export function PerspectiveEditor({corners, onChange, onCommit, onInvalid, focus
   const mid = centerOf(shown);
   const top = {x: shown[0].x / 2 + shown[1].x / 2, y: shown[0].y / 2 + shown[1].y / 2};
   const rotate = {x: mid.x / 2 + top.x / 2, y: mid.y / 2 + top.y / 2};
-  const accent = invalid ? '#fb7185' : '#67e8f9';
+  // Meaningful-state colors only: rose marks an invalid corner set, ink marks
+  // the normal handles (Phase 3 monochrome system; no decorative cyan).
+  const accent = invalid ? 'var(--destructive)' : 'var(--ink)';
   const drawHandle = (handle: Handle, point: PerspectivePoint, label: string, symbol?: string) =>
     <button key={handle} type="button" aria-label={label} title={label}
       className={focusOnlyMove && handle === 'move' ? 'studio-preview-move-keyboard' : undefined}
@@ -168,7 +170,7 @@ export function PerspectiveEditor({corners, onChange, onCommit, onInvalid, focus
       onPointerDown={event => start(event, handle)} onKeyDown={event => keyDown(event, handle)}>
       <span aria-hidden="true" style={{width: symbol ? 24 : 12, height: symbol ? 24 : 12,
         color: accent, border: `2px solid ${accent}`, borderRadius: symbol ? '50%' : 2, boxSizing: 'border-box',
-        background: '#101018', display: 'grid', placeItems: 'center', font: '14px/1 sans-serif', pointerEvents: 'none'}}>{symbol}</span>
+        background: 'var(--well)', display: 'grid', placeItems: 'center', font: '14px/1 sans-serif', pointerEvents: 'none'}}>{symbol}</span>
     </button>;
 
   return <div ref={root} role="group" aria-label="Chỉnh phối cảnh video" onClick={event => event.stopPropagation()}
