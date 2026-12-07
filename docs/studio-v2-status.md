@@ -126,8 +126,8 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 2A** | Unified native composable renderer (`ComposableLyricLine`), V1/V2 `Scene` dispatch, V2 `server.mjs` boundary | **Complete** (`503a039`, `f921170`, `3459177`, `5e0adc7`) — [studio-v2-phase-2a-plan.md](./studio-v2-phase-2a-plan.md) |
 | **Phase 2B** | Independent renderer acceptance review (`472e222` -> conditional approval for Phase 3) | **Complete** — [studio-v2-phase-2b-plan.md](./studio-v2-phase-2b-plan.md) |
 | **Phase 2C** | Targeted remediation of Phase 2B findings F1–F5 (`2867847`, `687ac27`, `786b379`) | **Complete** |
-| **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | Pending |
-| **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | Pending |
+| **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | **Complete** (`d84b7fb`) |
+| **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | Pending — [studio-v2-phase-4-plan.md](./studio-v2-phase-4-plan.md) |
 | **Phase 5** | Left Library dock (Media, Lyrics, Templates/FX, Project + V1 backup export) | Pending |
 | **Phase 6** | Center Preview & Contextual Collapsible Composable Inspector | Pending |
 | **Phase 7** | Multi-track Timeline polish, debounced waveform, E2E updates, and final BT.709 1080p master verification | Pending |
@@ -233,3 +233,100 @@ Phase 2C resolved all five confirmed findings (`F1`–`F5`) from the independent
   - **Root cause:** When `estimateQuota` legitimately returned `{ sufficient: false }` during a metadata-only media retry (`allowMediaRetry: true`), `commitMigration(true)` executed directly before `capturedRetryBaseWriteId` had been populated, causing `(existingSession?.writeId ?? null) !== undefined` to return a false `skipped-concurrent-winner` and leaving stale `failedKinds` / `failedClipIds` behind.
   - **Fix:** Guarded `capturedRetryBaseWriteId` fallback in `session-v2.mjs` (`metadataOnly && capturedRetryBaseWriteId !== undefined ? capturedRetryBaseWriteId : expectedRetryWriteId !== undefined ? expectedRetryWriteId : initialPhase1WriteId`), preserving all CAS `writeId` checks for both pre-flight and commit-time `QuotaExceededError` fallbacks.
   - **Verification:** `11 / 11` tests in `session-v2.test.mjs` (`F5a` unit suite covering genuine insufficient quota, updated `failedKinds`/`failedClipIds`, intact V2/V1 data, subsequent sufficient-quota recovery, concurrent writers during `estimateQuota`, and commit-time `QuotaExceededError` fallback with & without race), Chromium `session-v2-browser-e2e.mjs`, `npm run studio:check` (`tsc --noEmit` + **375 / 375** Node tests), and `npm run studio:build` (`2332` modules in `1.26s`) all **PASS**. All renderer, schema, and export pipeline files remain untouched since `0fee640c468f2d6dc736e7e7ce0f0462a6df811c`.
+
+---
+
+## 9. Phase 3 Completion Report (Dark Monochrome Design System & Workspace Primitives)
+
+**Scope:** design-system checkpoint only, per the Phase 2B independent acceptance verdict ("APPROVE FOR PHASE 3 — ENGINE FEATURE FREEZE"). No V2 runtime activation, no real-session migration, no engine features, no protected-pipeline changes. Production baseline remains `fd835e8`.
+
+- **Start SHA:** `319bb659aabf08265b2be8b83cea744d618e8fc0`
+- **Phase 3 commit:** `d84b7fb9bdf68c2cc7ea90625e2133b05f2d356e` — `feat(studio): establish monochrome V2 design system and workspace primitives` (25 files, +1078/−56)
+
+### 9.1 Semantic Token Set (Task 1)
+
+Foundation primitives live unlayered in `studio.css :root`; semantic aliases live unlayered in `theme.css :root` (unlayered beats `@layer`ed rules in the cascade, so tokens win over any later foundation rules) and are exposed to Tailwind v4 utilities via `@theme inline`:
+
+| Foundation token | Value | Role |
+|---|---|---|
+| `--workspace` | `#09090b` | App/page background |
+| `--panel` | `#121214` | Panel/card/popover surface |
+| `--control` | `#1a1a1e` | Buttons, inputs, media clips |
+| `--hover` | `#232329` | Hover/pressed surface |
+| `--well` | `#060608` | Recessed wells (canvas core, handle insets) |
+| `--line` | `#222226` | Structural borders/dividers |
+| `--input-line` | `#2e2e34` | Control borders |
+| `--ink` | `#f4f4f5` | Primary text; the monochrome accent |
+| `--muted` | `#a1a1aa` | Secondary text |
+| `--subtle` | `#71717a` | Tertiary text, icon hints, hover borders |
+| `--accent` | `#f4f4f5` | Timeline indicator (playhead, waveform, trim handles) |
+| `--text-font` | `system-ui,-apple-system,'Segoe UI',sans-serif` | Chrome typography |
+| `--mono` | `ui-monospace,'DejaVu Sans Mono',Consolas,monospace` | Timestamps, tabular numerics |
+
+Semantic aliases (`theme.css`): `--background`→workspace, `--foreground`/`--card`/`--popover`→panel family, `--primary`→`--ink` with `--primary-foreground`→workspace (white CTA with dark text per approved architecture decision #7), `--secondary`→control, `--muted-foreground`→muted, `--destructive` `#f87171` with `--destructive-foreground`→workspace (dark-on-red keeps AA contrast), `--success` `#6ee7b7` (completed cues, karaoke/live state), `--border`→line, `--input`→input-line, `--ring` `#e4e4e7`, `--radius` 6px with `sm/md/lg/xl` derived scale. One deliberate dual mapping is documented in `theme.css`: the Tailwind `accent` utility maps to `--hover` (shadcn hover semantics), while `studio.css --accent` remains the monochrome timeline indicator. No warm-palette values remain on any chrome surface.
+
+### 9.2 Typography & Density (Task 2)
+
+- Chrome uses `--text-font` (system-ui) for identity, section bars, tabs, and controls; `--mono` for timestamps and tabular numerics. Bundled cinematic font files are untouched and remain exclusive to lyric rendering (`Scene.tsx` / `ComposableLyricLine.tsx`: zero diff, verified).
+- Density: base layer enforces `min-height:36px` on desktop `button,select` and 44px at `max-width:780px`; compact controls land at ~31.5px via `min-h-9` against the 14px root baseline; compact inputs ~28–32px. Mobile touch targets use arbitrary `min-h-[44px]`, which escapes rem scaling by design (see §9.10).
+- `--radius:6px` across all primitives; visible focus everywhere: base `:focus-visible{outline:2px solid var(--ring)}` plus 3px rings on primitive focus-visible states.
+
+### 9.3 Primitive Inventory (Task 3)
+
+| Primitive | File (`remotion/studio/components/ui/`) | Phase 3 state |
+|---|---|---|
+| `button` | `button.tsx` | Refined: outline `border-input bg-control hover:bg-hover`; ghost `hover:bg-accent`; destructive dark-on-red `text-destructive-foreground`; `dark:` variants removed |
+| `checkbox` | `checkbox.tsx` | Unchanged (already monochrome-compatible) |
+| `collapsible` | `collapsible.tsx` | **NEW** (Task 4) |
+| `dialog` | `dialog.tsx` | Unchanged |
+| `input` | `input.tsx` | Refined: `bg-control`, `dark:bg-input/30` removed |
+| `native-select` | `native-select.tsx` | Refined: 44px mobile / `min-h-9` desktop, `bg-secondary`, focus + `aria-invalid` rings, disabled opacity |
+| `progress` | `progress.tsx` | Unchanged |
+| `resizable` | `resizable.tsx` | **NEW** (Task 5) |
+| `tabs` | `tabs.tsx` | Refined: active tab `data-[state=active]:bg-background text-foreground` |
+| `textarea` | `textarea.tsx` | Refined: `bg-control` |
+| `LICENSE.shadcn` | `LICENSE.shadcn` | Pre-existing; covers shadcn-derived primitives |
+
+All states are now consistent across primitives: default/hover (`--hover`), focus-visible (ring), disabled (`opacity:50`), destructive, success. `LyricSyncPanel`, `PerspectiveEditor`, lane CSS (`video-lane`, `lyric-block-lane`, `background-effect-lane`), and `preview-lyric` focus outlines were converted to the same tokens; perspective handles/ink use `--ink` (invalid state `--destructive`) — no decorative cyan remains.
+
+### 9.4 Collapsible Inspector Primitives (Task 4)
+
+`@radix-ui/react-collapsible@1.2.3`. `CollapsibleTrigger` carries `aria-expanded`/`aria-controls`; closed content is `[hidden]` with zero children (Radix 1.2 keeps the wrapper mounted); `CollapsibleSection` (chevron + title) has independent per-section state, instant chevron rotation (native `rotate` property, no animation), and a focus-return guard: closing a section while focus is inside its content moves focus back to the trigger so keyboard users never land on `<body>`. Not wired into `App.tsx` — the contextual inspector in Phase 6 consumes it.
+
+### 9.5 Resizable Panel Foundation (Task 5)
+
+`react-resizable-panels@4.27.1` (v4 API, verified before adoption): library owns layout (`data-group`/`data-panel`), WAI-ARIA separator semantics (`role`, `aria-valuenow/min/max/controls`, `aria-orientation` opposite the group), pointer + keyboard resizing (ArrowLeft/Right in horizontal groups, ArrowUp/Down in vertical), and `data-separator` interaction states (`inactive|active|focus|disabled`) consumed by the wrapper handle styling (1px visible line, 8px `::before` hit area, `bg-ring` on active/focus). v4 nuance recorded in the wrapper comments: `Panel` applies `className` to its nested content div, so the `min-w-0` guard protects inner content. No OpenCut source was adapted. Not activated in `App.tsx`; no persistence; the 4-zone layout lands in Phase 4.
+
+### 9.6 CSS Isolation — No Preflight (Task 6)
+
+Tailwind CSS 4.3.5 via `@tailwindcss/vite` with **Preflight disabled**: `@layer theme, base, components, utilities` order is preserved and the base layer only resets what the design system explicitly needs. `@source` scans `App.tsx` + `components` only (test harness is not scanned; harness layout uses inline styles). Pixel evidence: `preview-isolation-e2e` in verification mode against `ref-warm` (captured pre-Phase-3): **"Isolation verified: 6 fixtures + app stage match … (web-match tolerance <=4)"** — 0-delta on five native presets + app stage; `web-match` within the pre-existing gradient-dithering tolerance. Chrome restyling does not touch Player composition rendering.
+
+### 9.7 Visual Verification (Task 7)
+
+12 screenshots captured (gitignored under `.studio-isolation/`, regenerable): harness gallery at 1366×768 (default / focus / collapsible / resizable) and 375×812; app main at 1366×768, 1440×900, 375×812, 320×740; app effects tab 1366×768; app keyboard-focus ring 1366×768; app export dialog 1366×768. The dev-only gallery (`studio/test/primitives-harness.tsx`, 7 `data-harness` sections) is served by the hermetic primitives suite and is never imported by `App.tsx` or bundled.
+
+### 9.8 Verification Results
+
+- `npm run studio:check`: **375 / 375 pass** (90.3s, exit 0) — every baseline test preserved.
+- `npm run studio:build`: **PASS** (final sanity rebuild 3.37s; `tsc --noEmit` clean).
+- E2E matrix (21 runs): **20 PASS** — e2e, workspace-e2e, effects-e2e, media-e2e, timeline-e2e, video-editor-e2e, session-e2e, session-edge-e2e, preview-isolation-e2e (verification mode vs `ref-warm`), video-lane-e2e, lyric-lane-e2e, lyric-ux-e2e, preview-lyric-e2e, background-effect-lane-e2e, background-effects-studio-e2e, waveform-e2e, media-lifetime-e2e, legacy-media-e2e, session-v2-browser-e2e, primitives-e2e. New suites: `studio:e2e:primitives` (hermetic, 5 blocks incl. collapsible semantics/keyboard/focus-return and resizable ARIA/keyboard/pointer/disabled/overflow) and `studio:e2e:isolation` (capture-only or pixel-verification via `STUDIO_ISOLATION_REF` + `STUDIO_APP_URL`).
+- **1 pre-existing FAIL:** `perspective-studio-e2e` — frame-29 preview-vs-MP4 ink centroid distance 2.87px vs the 2px tolerance. Proven pre-existing, not a Phase 3 regression: a tagged-stash experiment (`git stash push -m phase3-perspective-baseline-check-20261207`, entry SHA `037aff8e0c587e2ceb5c15cf505092503b870835`) restored clean baseline `319bb65` and the suite failed **identically and deterministically** there. This belongs to the platform-variance class already recorded in §2.5 (Debian-vs-macOS ink mask shifts); retained as a known Linux-host limitation.
+- Single test-expectation update (visual-only, permitted): `media-e2e.mjs` export-button computed background `rgb(240, 177, 92)` → `rgb(244, 244, 245)` (retired warm amber → `--primary` white CTA). No behavioral assertion was weakened anywhere.
+- A11y/keyboard: tab order and visible focus verified on harness + app (`app-focus` screenshot); collapsible Enter/Space + focus-return; separator keyboard resize with live `aria-valuenow`; 44px mobile targets and zero horizontal overflow confirmed at 375×812 and 320×740.
+- **Protected-engine diff: zero changes** across `Scene.tsx`, `ComposableLyricLine.tsx`, `composable-motion.mjs`, `effect-registry.mjs`, `style-resolve.mjs`, `style-templates.mjs`, project schema/migration (`project.mjs`, `project-v2.mjs`, `migrate-v1-to-v2.mjs`), editor/session (`editor-v2.mjs`, `session-v2.mjs`, `session.mjs`), server/export (`server.mjs`, `master-avc.mjs`), web-match runtime (`web-match.ts`, `WebMatch.tsx`), `render-entry.tsx`, and font capability/asset files.
+- `App.tsx`: exactly one visual change (the "Thiếu media" badge background warm `#140f12` → `var(--control)`); no runtime-state, persistence, or export-lifecycle edits. The transitional V1 renderer remains.
+
+### 9.9 Dependency & License Changes
+
+- Added (both MIT): `@radix-ui/react-collapsible@1.2.3`, `react-resizable-panels@4.27.1`. Lockfile is additions-only — 0 removals, 0 existing-package changes — including nested Radix sub-deps (`react-slot`, `react-presence`, `react-use-controllable-state`, etc.). No font or asset files added.
+- New scripts: `studio:e2e:isolation`, `studio:e2e:primitives`.
+- Root `.gitignore`: rule widened to `.studio-isolation/` (matches at any depth; covers both `remotion/.studio-isolation/` and `remotion/studio/.studio-isolation/`).
+
+### 9.10 Known Limitations & Deferred Items
+
+- `perspective-studio-e2e` fails on this Linux host at baseline (proven above); tracked as environment/platform variance, not addressed in Phase 3.
+- Resizable and collapsible primitives are verified but **not activated** in the App workspace; the 4-zone shell is Phase 4 and the contextual inspector is Phase 6.
+- No panel-size persistence (deliberately out of scope for the Phase 3 foundation).
+- The Inspector remains the current 5-tab panel; there is no Library dock yet (Phase 5).
+- The 14px root baseline means Tailwind numeric spacing utilities resolve at 14px units (`min-h-9` = 31.5px); arbitrary `px` values intentionally escape this (mobile targets). Phase 4 density work should keep this in mind.
+- V2 runtime remains unactivated; production deployment untouched.
