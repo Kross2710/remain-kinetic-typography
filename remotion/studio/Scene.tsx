@@ -9,6 +9,7 @@ import {SongChrome} from './components/SongChrome';
 import {WhisperAtmosphere,WhisperLine,WhisperPast} from './components/Whisper';
 import {WebMatch} from './components/WebMatch';
 import {ComposableLyricLine} from './components/ComposableLyricLine';
+import {collectAuroraTrailOutgoing} from './composable-motion.mjs';
 import {composeWebText} from './components/SharedTextMotion';
 import {SharedLyricFlow,type TimedFlowRow} from './components/SharedLyricFlow';
 import {PreviewLyric,type LyricPicking} from './components/PreviewLyric';
@@ -48,6 +49,32 @@ const SINGLE_BUNDLED_FONT=new Map<FontId,readonly FontId[]>(
 const EMPTY_FONTS:readonly FontId[]=[];
 
 const isBundledFont=(font:Font|FontId):font is FontId => BUNDLED_FONT_MAP.has(font as FontId);
+
+function alignWhisperPastCue(
+  pastResolved:ResolveCueResult,
+  activeLayout:ResolveCueResult['resolved']['layout'],
+  hasPerspective:boolean,
+):ResolveCueResult {
+  if(hasPerspective)return pastResolved;
+  const pastLayout=pastResolved.resolved.layout;
+  if(
+    pastLayout.position===activeLayout.position &&
+    (activeLayout.position!=='bottom' || pastLayout.bottomInsetPct===activeLayout.bottomInsetPct)
+  ){
+    return pastResolved;
+  }
+  return {
+    ...pastResolved,
+    resolved:{
+      ...pastResolved.resolved,
+      layout:{
+        ...pastLayout,
+        position:activeLayout.position,
+        bottomInsetPct:activeLayout.bottomInsetPct,
+      },
+    },
+  };
+}
 
 export function isProjectV2(project:SceneProject):project is ProjectV2 {
   return (project as {version?:unknown}).version===2;
@@ -327,14 +354,16 @@ function SceneV2({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyricPoin
   );
 
   const flow=project.style.strategy!=='web-match' && project.style.stage.id==='lyric-flow';
-  // Pinned cues or bottom-aligned cues never stay in the Flow scroll history.
+  // Pinned cues and bottom-aligned cues never enter the Lyric Flow scroll history.
   const flowExcludedLines=useMemo(
-    ()=>new Set(
-      resolvedSongCues.flatMap((res,index)=>
-        res.resolved.flowParticipation==='pinned' || res.resolved.layout.position==='bottom' ? [index] : [],
-      ),
-    ),
-    [resolvedSongCues],
+    ()=>flow
+      ? new Set(
+          resolvedSongCues.flatMap((res,index)=>
+            !res.effective.participatesInStageHistory ? [index] : [],
+          ),
+        )
+      : new Set<number>(),
+    [flow,resolvedSongCues],
   );
   const timedFlow=useMemo(
     ():TimedFlowRow[] | undefined =>
@@ -394,9 +423,15 @@ function SceneV2({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyricPoin
   const glow=25+Math.sin(t*.45)*12;
   const hasVideo=Boolean(legacyVideo) || trackVisible;
 
-  function drawV2(index:number,time:number,exitMotion?:number,visible=true){
+  function drawV2(
+    index:number,
+    time:number,
+    exitMotion?:number,
+    visible=true,
+    resolvedOverride?:ResolveCueResult,
+  ){
     const target=songCues[index];
-    const resolvedCue=resolvedSongCues[index];
+    const resolvedCue=resolvedOverride ?? resolvedSongCues[index];
     const originalIndex=
       exitMotion!==undefined || !(onPickLyric || onLyricPointerDown)
         ? undefined
@@ -484,28 +519,10 @@ function SceneV2({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyricPoin
     );
   }
 
-  const outgoing:{index:number;lastTime:number;motion:number}[]=[];
-  if(!explicitSongTiming && !flow && !whisperStageActive && cue){
-    for(let i=line-1;i>=0;i--){
-      const nextStart=songCues[i+1].start;
-      const age=t-nextStart;
-      const past=songCues[i];
-      const pastResolved=resolvedSongCues[i];
-      const pastExit=pastResolved.effective.exit;
-      if(pastExit.id!=='aurora-trail'){
-        if(age>=2)break;
-        continue;
-      }
-      const exitDur=pastExit.duration;
-      if(age>=exitDur)break;
-      const lastFrame=Math.ceil(nextStart*fps)-1;
-      outgoing.unshift({
-        index:i,
-        lastTime:Math.max(past.start,lastFrame/fps),
-        motion:smooth(age/exitDur),
-      });
-    }
-  }
+  const outgoing=
+    !explicitSongTiming && !flow && !whisperStageActive && cue
+      ? collectAuroraTrailOutgoing({songCues,resolvedSongCues,line,time:t,fps})
+      : [];
 
   return (
     <AbsoluteFill
@@ -550,12 +567,21 @@ function SceneV2({project,audioSrc,videoSrc,videoSources,onPickLyric,onLyricPoin
         <div style={lyricGrid}>
           {outgoing.map(({index,lastTime,motion})=>drawV2(index,lastTime,motion))}
           {stack
-            .filter(({index})=>resolvedSongCues[index]?.effective.exit.id!=='fade-out' && !flowExcludedLines.has(index))
-            .map(({index,time,pose})=>(
-              <WhisperPast key={songCues[index].start} pose={pose} scale={scale}>
-                {drawV2(index,time,0,pose.opacity>0)}
-              </WhisperPast>
-            ))}
+            .filter(({index})=>resolvedSongCues[index]?.effective.participatesInStageHistory)
+            .map(({index,time,pose})=>{
+              const pastResolved=activeResolved
+                ? alignWhisperPastCue(
+                    resolvedSongCues[index],
+                    activeResolved.resolved.layout,
+                    Boolean(songCues[index].perspective),
+                  )
+                : resolvedSongCues[index];
+              return (
+                <WhisperPast key={songCues[index].start} pose={pose} scale={scale}>
+                  {drawV2(index,time,0,pose.opacity>0,pastResolved)}
+                </WhisperPast>
+              );
+            })}
           {cue && drawV2(line,timedSong?.time ?? t)}
         </div>
       )}

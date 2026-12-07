@@ -93,6 +93,7 @@ export type EffectiveCueStyle = {
   font: ResolvedFontCapability;
   stage: StageSlot['id'];
   pinnedOutsideFlow: boolean;
+  participatesInStageHistory: boolean;
   hookEntranceApplied: boolean;
   entrance: EntranceSlot;
   exit: ExitSlot;

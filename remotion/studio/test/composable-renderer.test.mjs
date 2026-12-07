@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeComposableLineState, computeTextShadow } from '../composable-motion.mjs';
+import {
+  collectAuroraTrailOutgoing,
+  computeComposableLineState,
+  computeTextShadow,
+} from '../composable-motion.mjs';
+import { EFFECT_REGISTRY } from '../effect-registry.mjs';
 import { validateProjectV2 } from '../project-v2.mjs';
 import { resolveCueStyle } from '../style-resolve.mjs';
 import { cloneTemplateStyle } from '../style-templates.mjs';
@@ -251,4 +256,122 @@ test('validateProjectV2 accepts canonical compositions and computeTextShadow han
   assert.equal(computeTextShadow('subtle', true), '0 2px 10px #000b');
   assert.equal(computeTextShadow('whisper', false), '0 1px 8px #140b14b3');
   assert.equal(computeTextShadow('whisper', true), '0 2px 12px #08060cdb');
+});
+
+test('collectAuroraTrailOutgoing handles mixed trail durations, intervening exits, and registry max bound', () => {
+  const auroraStyle = cloneTemplateStyle('aurora');
+
+  // 1. Reported 3-cue case: Cue 0 (1.5s trail) stays visible at t=1.3s (frame 39) while Cue 1 (0.2s) expired.
+  const mixedCues = [
+    makeCue('Long trail zero', 0, {
+      styleOverride: { effects: { exit: { id: 'aurora-trail', duration: 1.5 } } },
+    }),
+    makeCue('Short trail one', 0.5, {
+      styleOverride: { effects: { exit: { id: 'aurora-trail', duration: 0.2 } } },
+    }),
+    makeCue('Active line two', 1.0),
+  ];
+  const mixedResolved = mixedCues.map((cue) => resolveCueStyle(auroraStyle, cue));
+  const atF39 = collectAuroraTrailOutgoing({
+    songCues: mixedCues,
+    resolvedSongCues: mixedResolved,
+    line: 2,
+    time: 39 / 30,
+    fps: 30,
+  });
+  assert.equal(atF39.length, 1);
+  assert.equal(atF39[0].index, 0);
+  assert.equal(atF39[0].lastTime, 14 / 30);
+  const p = 0.8 / 1.5;
+  assert.ok(Math.abs(atF39[0].motion - p * p * (3 - 2 * p)) < 1e-6);
+
+  // 2. Simultaneously active trails appear oldest-to-newest.
+  const atF18 = collectAuroraTrailOutgoing({
+    songCues: mixedCues,
+    resolvedSongCues: mixedResolved,
+    line: 1,
+    time: 18 / 30,
+    fps: 30,
+  });
+  assert.deepEqual(
+    atF18.map((item) => item.index),
+    [0],
+  );
+  const atF33 = collectAuroraTrailOutgoing({
+    songCues: mixedCues,
+    resolvedSongCues: mixedResolved,
+    line: 2,
+    time: 33 / 30,
+    fps: 30,
+  });
+  assert.deepEqual(
+    atF33.map((item) => item.index),
+    [0, 1],
+  );
+
+  // 3. Intervening cues with exit: 'none' or 'fade-out' are skipped without stopping scan for Cue 0.
+  const interveningCues = [
+    makeCue('Max trail zero', 0, {
+      styleOverride: { effects: { exit: { id: 'aurora-trail', duration: 2.0 } } },
+    }),
+    makeCue('Intervening none', 0.4, {
+      styleOverride: { effects: { exit: { id: 'none' } } },
+    }),
+    makeCue('Intervening fade-out', 0.8, {
+      styleOverride: { effects: { exit: { id: 'fade-out', duration: 0.4 } } },
+    }),
+    makeCue('Active line three', 1.2),
+  ];
+  const interveningResolved = interveningCues.map((cue) => resolveCueStyle(auroraStyle, cue));
+  const atIntervening = collectAuroraTrailOutgoing({
+    songCues: interveningCues,
+    resolvedSongCues: interveningResolved,
+    line: 3,
+    time: 1.5,
+    fps: 30,
+  });
+  assert.deepEqual(
+    atIntervening.map((item) => item.index),
+    [0],
+  );
+
+  // 4. Exact expiry boundary (`age === exitDur`) & authoritative registry duration max bound (`2s`).
+  const maxDur = EFFECT_REGISTRY.exit['aurora-trail'].paramBounds.duration.max;
+  assert.equal(
+    collectAuroraTrailOutgoing({
+      songCues: mixedCues,
+      resolvedSongCues: mixedResolved,
+      line: 2,
+      time: 0.5 + maxDur,
+      fps: 30,
+    }).length,
+    0,
+  );
+  const maxCues = [
+    makeCue('Full bound cue', 0, {
+      styleOverride: { effects: { exit: { id: 'aurora-trail', duration: maxDur } } },
+    }),
+    makeCue('Next cue', 0.5),
+  ];
+  const maxResolved = maxCues.map((cue) => resolveCueStyle(auroraStyle, cue));
+  assert.equal(
+    collectAuroraTrailOutgoing({
+      songCues: maxCues,
+      resolvedSongCues: maxResolved,
+      line: 1,
+      time: 0.5 + maxDur - 1 / 30,
+      fps: 30,
+    }).length,
+    1,
+  );
+  assert.equal(
+    collectAuroraTrailOutgoing({
+      songCues: maxCues,
+      resolvedSongCues: maxResolved,
+      line: 1,
+      time: 0.5 + maxDur,
+      fps: 30,
+    }).length,
+    0,
+  );
 });

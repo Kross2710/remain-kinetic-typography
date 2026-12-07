@@ -329,3 +329,53 @@ test('supports all approved creative compositions, continuous disable, and stric
   assert.equal(pureRes.effective.font.font, 'sans');
   assert.equal(resetOverridePath(frozenCue.styleOverride, 'typography.font'), undefined);
 });
+
+test('resolveCueStyle reports accurate participatesInStageHistory across stages and cue modes', () => {
+  const single = cloneTemplateStyle('aurora');
+  assert.equal(resolveCueStyle(single, {}).effective.participatesInStageHistory, false);
+
+  const flow = cloneTemplateStyle('classic');
+  flow.stage = { id: 'lyric-flow' };
+  assert.equal(resolveCueStyle(flow, {}).effective.participatesInStageHistory, true);
+  assert.equal(
+    resolveCueStyle(flow, { styleOverride: { flowParticipation: 'pinned' } }).effective
+      .participatesInStageHistory,
+    false,
+  );
+  assert.equal(
+    resolveCueStyle(flow, { styleOverride: { layout: { position: 'bottom' } } }).effective
+      .participatesInStageHistory,
+    false,
+  );
+  // Perspective-only cues keep Flow history rows while pinning outside flow when active.
+  const perspFlow = resolveCueStyle(flow, {
+    perspective: { corners: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }] },
+  });
+  assert.equal(perspFlow.effective.pinnedOutsideFlow, true);
+  assert.equal(perspFlow.effective.participatesInStageHistory, true);
+
+  const whisper = cloneTemplateStyle('whisper');
+  assert.equal(resolveCueStyle(whisper, {}).effective.participatesInStageHistory, true);
+  assert.equal(
+    resolveCueStyle(whisper, { styleOverride: { layout: { position: 'bottom' } } }).effective
+      .participatesInStageHistory,
+    true,
+  );
+  assert.equal(
+    resolveCueStyle(whisper, { styleOverride: { flowParticipation: 'pinned' } }).effective
+      .participatesInStageHistory,
+    false,
+  );
+  assert.equal(
+    resolveCueStyle(whisper, { styleOverride: { effects: { exit: { id: 'fade-out' } } } }).effective
+      .participatesInStageHistory,
+    false,
+  );
+  assert.equal(
+    resolveCueStyle(whisper, {}, { explicitSongTiming: true }).effective.participatesInStageHistory,
+    false,
+  );
+
+  const webMatch = cloneTemplateStyle('web-match');
+  assert.equal(resolveCueStyle(webMatch, {}).effective.participatesInStageHistory, false);
+});

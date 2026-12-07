@@ -186,6 +186,16 @@ try {
         cormorantLoaded: document.fonts.check('italic 500 16px "Cormorant Garamond"'),
         timesLoaded: document.fonts.check('italic 400 16px "HK97 Serif"'),
         iframeCount: document.querySelectorAll('iframe[data-web-match]').length,
+        whisperLayout: (() => {
+          const canvas = document.getElementById('v2-canvas')?.getBoundingClientRect();
+          const pastEls = [...document.querySelectorAll('[data-whisper-past] [data-composable-line]')];
+          return {
+            canvasTop: canvas?.top ?? null,
+            canvasBottom: canvas?.bottom ?? null,
+            activeRect: line ? line.getBoundingClientRect().toJSON() : null,
+            pastRects: pastEls.map((el) => el.getBoundingClientRect().toJSON()),
+          };
+        })(),
       };
     });
 
@@ -448,6 +458,103 @@ try {
   await app.show(webMatchPreview, 30);
   assert.equal((await inspectDom()).iframeCount, 1);
   crossResults.push({ id: 'case-15a-web-match-preview', pass: true });
+
+  // Case 16 (F1): Whisper Stack + bottom alignment (portrait & landscape, mixed positions, pinned cue)
+  for (const [label, dims] of [
+    ['portrait', { width: 720, height: 1280 }],
+    ['landscape', { width: 1280, height: 720 }],
+  ]) {
+    const whisperBottom = v2Project({
+      templateId: 'whisper',
+      ...dims,
+      cues: [
+        makeCue('Past line zero', 0),
+        makeCue('Past line one', 1.2),
+        makeCue('Active bottom line two', 2.4),
+      ],
+      mutateStyle: (s) => {
+        s.layout.position = 'bottom';
+        s.layout.bottomInsetPct = 8;
+      },
+    });
+    await app.show(whisperBottom, 92);
+    const wb = await inspectDom();
+    assert.equal(wb.whisperPastCount, 2, `${label}: both WhisperPast rows must render`);
+    assert.equal(wb.alignSelf, 'end', `${label}: active cue stays bottom-aligned`);
+    const activeRect = wb.whisperLayout.activeRect;
+    const pastRects = wb.whisperLayout.pastRects;
+    const expectedInset = Math.round(dims.height * 0.08) / 2;
+    assert.ok(
+      Math.abs(wb.whisperLayout.canvasBottom - activeRect.bottom - expectedInset) <= 2,
+      `${label}: active bottom inset preserved`,
+    );
+    assert.ok(pastRects[0].top >= wb.whisperLayout.canvasTop, `${label}: depth 2 not clipped above`);
+    assert.ok(pastRects[0].bottom <= pastRects[1].top + 1, `${label}: depth 2 above depth 1`);
+    assert.ok(pastRects[1].bottom <= activeRect.top + 1, `${label}: depth 1 above active`);
+  }
+
+  // F1 mixed line positions + pinned cue exclusion in Whisper Stack + perspective & attachment
+  const whisperMixed = v2Project({
+    templateId: 'whisper',
+    videoTrack: [
+      { id: 'c1', mediaId: 'm1', name: 'c1.mp4', sourceFrames: 180, inFrame: 0, outFrame: 180, muted: true },
+    ],
+    cues: [
+      makeCue('Centered past zero', 0, {
+        step: 0.15,
+        styleOverride: { layout: { position: 'center' } },
+      }),
+      makeCue('Pinned one skipped in history', 1.0, {
+        step: 0.15,
+        styleOverride: { flowParticipation: 'pinned' },
+      }),
+      makeCue('Bottom past two', 2.0, {
+        step: 0.15,
+        styleOverride: { layout: { position: 'bottom' } },
+      }),
+      makeCue('Active bottom three', 3.0, {
+        step: 0.15,
+        perspective: { corners, aspect: 'tall' },
+        styleOverride: { layout: { position: 'bottom' } },
+      }),
+      makeCue('Attached bottom scene', 3.5, {
+        step: 0.15,
+        attachment: { end: 5.0, segments: [{ clipId: 'c1', offsetFrames: 0 }] },
+      }),
+    ],
+  });
+  await app.show(whisperMixed, 75); // frame 75 = cue 2 active; cue 1 is pinned so excluded!
+  const wmPinnedExcluded = await inspectDom();
+  assert.equal(wmPinnedExcluded.whisperPastCount, 1);
+  assert.equal(
+    wmPinnedExcluded.whisperLayout.pastRects[0].bottom <= wmPinnedExcluded.whisperLayout.activeRect.top + 1,
+    true,
+  );
+  await app.show(whisperMixed, 110); // frame 110 = cue 3 bottom+perspective active + attached scene cue + cue 2 history!
+  const wmAligned = await inspectDom();
+  assert.equal(wmAligned.whisperPastCount, 1);
+  assert.match(wmAligned.parentTransform, /^matrix3d\(/);
+  assert.ok(wmAligned.lineCount >= 3); // cue 2 past + cue 3 active perspective + attached scene cue
+
+  // Case 17 (F2): Mixed Aurora Trail per-line durations (Cue 0 1.5s remains visible after Cue 1 0.2s expires)
+  const mixedTrails = v2Project({
+    templateId: 'aurora',
+    cues: [
+      makeCue('Long trail survives', 0, {
+        step: 0.15,
+        styleOverride: { effects: { exit: { id: 'aurora-trail', duration: 1.5 } } },
+      }),
+      makeCue('Short trail expires', 0.5, {
+        step: 0.15,
+        styleOverride: { effects: { exit: { id: 'aurora-trail', duration: 0.2 } } },
+      }),
+      makeCue('Current active cue', 1.0, { step: 0.15 }),
+    ],
+  });
+  await app.show(mixedTrails, 39); // t = 1.3s: cue 0 age=0.8s (<1.5s), cue 1 age=0.3s (>=0.2s)
+  const f2Dom = await inspectDom();
+  assert.equal(f2Dom.outgoingCount, 1, 'Cue 0 long trail must stay outgoing after Cue 1 expires');
+  crossResults.push({ id: 'case-16-f1-whisper-bottom-and-f2-mixed-trails', pass: true });
 
   await app.close();
 

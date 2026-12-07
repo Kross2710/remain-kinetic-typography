@@ -6,6 +6,7 @@
  */
 
 import { cueFade } from './cue-fade.mjs';
+import { EFFECT_REGISTRY } from './effect-registry.mjs';
 import { activeAt } from './project.mjs';
 import {
   holdDrift,
@@ -21,6 +22,39 @@ const smoothstep = (value) => {
   const p = clamp01(value);
   return p * p * (3 - 2 * p);
 };
+
+/**
+ * Collects active outgoing `aurora-trail` cues preceding `line`, ordered oldest-to-newest.
+ * Scans up to the registry maximum duration bound so shorter per-line trails do not cut off
+ * still-active longer predecessor trails.
+ */
+export function collectAuroraTrailOutgoing({ songCues, resolvedSongCues, line, time, fps }) {
+  const maxTrailDuration = EFFECT_REGISTRY.exit['aurora-trail'].paramBounds.duration.max;
+  const outgoing = [];
+  for (let i = line - 1; i >= 0; i--) {
+    const nextStart = songCues[i + 1].start;
+    const age = time - nextStart;
+    if (age >= maxTrailDuration) {
+      break;
+    }
+    const pastExit = resolvedSongCues[i]?.effective.exit;
+    if (pastExit?.id !== 'aurora-trail') {
+      continue;
+    }
+    const exitDur = pastExit.duration;
+    if (age < 0 || age >= exitDur) {
+      continue;
+    }
+    const past = songCues[i];
+    const lastFrame = Math.ceil(nextStart * fps) - 1;
+    outgoing.unshift({
+      index: i,
+      lastTime: Math.max(past.start, lastFrame / fps),
+      motion: smoothstep(age / exitDur),
+    });
+  }
+  return outgoing;
+}
 
 /** Computes CSS textShadow for the normalized shadow preset and background video state. */
 export function computeTextShadow(shadow, hasVideo) {

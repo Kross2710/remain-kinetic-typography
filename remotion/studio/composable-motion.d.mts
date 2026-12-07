@@ -49,6 +49,20 @@ export type ComposableLineState = {
   words: ComputedWordState[];
 };
 
+export type AuroraTrailOutgoing = {
+  index: number;
+  lastTime: number;
+  motion: number;
+};
+
+export declare function collectAuroraTrailOutgoing(options: {
+  songCues: readonly CueV2[];
+  resolvedSongCues: readonly ResolveCueResult[];
+  line: number;
+  time: number;
+  fps: number;
+}): AuroraTrailOutgoing[];
+
 export declare function computeTextShadow(
   shadow: ShadowPreset,
   hasVideo: boolean,

@@ -384,6 +384,7 @@ export function resolveCueStyle(projectStyle, cue = {}, context = {}) {
         font: effectiveFont,
         stage: resolved.stage.id,
         pinnedOutsideFlow: false,
+        participatesInStageHistory: false,
         hookEntranceApplied,
         entrance: effectiveEntrance,
         exit: { ...resolved.effects.exit },
@@ -484,6 +485,13 @@ export function resolveCueStyle(projectStyle, cue = {}, context = {}) {
     );
   }
 
+  const participatesInStageHistory =
+    effectiveStage === 'lyric-flow'
+      ? resolved.flowParticipation !== 'pinned' && resolved.layout.position !== 'bottom'
+      : effectiveStage === 'whisper-stack'
+        ? resolved.flowParticipation !== 'pinned' && effectiveExit.id !== 'fade-out'
+        : false;
+
   return {
     resolved,
     ownership,
@@ -493,6 +501,7 @@ export function resolveCueStyle(projectStyle, cue = {}, context = {}) {
       font: effectiveFont,
       stage: effectiveStage,
       pinnedOutsideFlow,
+      participatesInStageHistory,
       hookEntranceApplied,
       entrance: effectiveEntrance,
       exit: effectiveExit,
