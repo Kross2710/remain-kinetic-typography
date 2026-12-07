@@ -78,6 +78,54 @@ function collectClipNamesByMediaId(project) {
   return byId;
 }
 
+function isRetryCandidateEligible({
+  key,
+  entry,
+  isRetryFlow,
+  activeClipIds,
+  v1ClipNames,
+  targetClipNames,
+  targetProject,
+  migratedProject,
+  hasExistingBlob,
+}) {
+  if (isClipKey(key)) {
+    const clipId = key.slice(CLIP_PREFIX.length);
+    if (!activeClipIds.has(clipId)) {
+      return false;
+    }
+    if (isRetryFlow) {
+      if (hasExistingBlob) {
+        return false;
+      }
+      const v1Names = v1ClipNames?.get(clipId);
+      const targetNames = targetClipNames?.get(clipId);
+      if (v1Names && targetNames && ![...targetNames].some((name) => v1Names.has(name))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const mediaKind = MEDIA_KINDS.find((kind) => MEDIA_KEYS[kind] === key);
+  if (mediaKind && isRetryFlow) {
+    const targetName = targetProject.media?.[mediaKind] ?? null;
+    const v1Name =
+      migratedProject.media?.[mediaKind] ??
+      (typeof entry?.name === 'string' ? entry.name : null);
+    if (typeof targetName !== 'string') {
+      return false;
+    }
+    if (typeof v1Name === 'string' && targetName !== v1Name) {
+      return false;
+    }
+    if (hasExistingBlob) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function projectMediaName(value, kind) {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -607,6 +655,7 @@ export async function migrateV1SessionToV2({
 
   // Phase 1: fast readonly check of existing V2 session / terminal migration state.
   let initialPhase1WriteId = null;
+  let canRetryMetadata = false;
   {
     const tx = v2Db.transaction([SESSION_STORE_V2], 'readonly');
     const sessions = tx.objectStore(SESSION_STORE_V2);
@@ -615,7 +664,7 @@ export async function migrateV1SessionToV2({
     await transactionComplete(tx);
 
     initialPhase1WriteId = existingSession?.writeId ?? null;
-    const canRetryMetadata =
+    canRetryMetadata =
       allowMediaRetry && existingState?.status === 'completed-metadata-only';
     if (!canRetryMetadata) {
       if (existingState?.status === 'reset-cleared') {
@@ -682,10 +731,56 @@ export async function migrateV1SessionToV2({
     }
   }
 
+  // On metadata-only retries, pre-filter quota estimation to candidates still referenced
+  // and genuinely missing in V2 so deleted/replaced legacy entries never trigger false quota stalls.
+  let quotaCandidates = candidateEntries;
+  if (estimateQuota && candidateEntries.size > 0 && canRetryMetadata) {
+    const tx = v2Db.transaction(STORES_V2, 'readonly');
+    const complete = transactionComplete(tx);
+    try {
+      const sessions = tx.objectStore(SESSION_STORE_V2);
+      const blobs = tx.objectStore(MEDIA_STORE_V2);
+      const existingSession = await requestResult(sessions.get(SESSION_KEY_V2));
+      const existingState = await requestResult(sessions.get(MIGRATION_STATE_KEY));
+      if (existingState?.status === 'completed-metadata-only' && existingSession?.json) {
+        const targetProject = parseProjectFileV2(existingSession.json);
+        const activeClipIds = extractClipIds(targetProject);
+        const v1ClipNames = collectClipNamesByMediaId(migrated.project);
+        const targetClipNames = collectClipNamesByMediaId(targetProject);
+        const eligibleCandidates = new Map();
+        for (const [key, entry] of candidateEntries) {
+          const existingBlob = await requestResult(blobs.get(key));
+          if (
+            isRetryCandidateEligible({
+              key,
+              entry,
+              isRetryFlow: true,
+              activeClipIds,
+              v1ClipNames,
+              targetClipNames,
+              targetProject,
+              migratedProject: migrated.project,
+              hasExistingBlob: Boolean(existingBlob?.blob),
+            })
+          ) {
+            eligibleCandidates.set(key, entry);
+          }
+        }
+        quotaCandidates = eligibleCandidates;
+      } else {
+        quotaCandidates = new Map();
+      }
+      await complete;
+    } catch (error) {
+      await complete.catch(() => {});
+      throw error;
+    }
+  }
+
   // Optional quota pre-flight check before copying media bytes.
   let forceMetadataOnly = false;
-  if (estimateQuota && candidateEntries.size > 0) {
-    const quota = await estimateQuota(candidateEntries);
+  if (estimateQuota && quotaCandidates.size > 0) {
+    const quota = await estimateQuota(quotaCandidates);
     if (quota && quota.sufficient === false) {
       forceMetadataOnly = true;
     }
@@ -754,35 +849,21 @@ export async function migrateV1SessionToV2({
       const versions = new Map(Object.entries(existingSession?.attachmentVersions ?? {}));
       for (const [key, entry] of candidateEntries) {
         const mediaKind = MEDIA_KINDS.find((kind) => MEDIA_KEYS[kind] === key);
-        if (isClipKey(key)) {
-          const clipId = key.slice(CLIP_PREFIX.length);
-          if (!activeClipIds.has(clipId)) {
-            continue;
-          }
-          if (isRetryFlow) {
-            const existingBlob = await requestResult(blobs.get(key));
-            if (existingBlob?.blob) {
-              continue;
-            }
-            const v1Names = v1ClipNames?.get(clipId);
-            const targetNames = targetClipNames?.get(clipId);
-            if (v1Names && targetNames && ![...targetNames].some((name) => v1Names.has(name))) {
-              continue;
-            }
-          }
-        } else if (mediaKind && isRetryFlow) {
-          const targetName = targetProject.media?.[mediaKind] ?? null;
-          const v1Name = migrated.project.media?.[mediaKind] ?? null;
-          if (typeof targetName !== 'string') {
-            continue;
-          }
-          if (typeof v1Name === 'string' && targetName !== v1Name) {
-            continue;
-          }
-          const existingBlob = await requestResult(blobs.get(key));
-          if (existingBlob?.blob) {
-            continue;
-          }
+        const existingBlob = isRetryFlow ? await requestResult(blobs.get(key)) : undefined;
+        if (
+          !isRetryCandidateEligible({
+            key,
+            entry,
+            isRetryFlow,
+            activeClipIds,
+            v1ClipNames,
+            targetClipNames,
+            targetProject,
+            migratedProject: migrated.project,
+            hasExistingBlob: Boolean(existingBlob?.blob),
+          })
+        ) {
+          continue;
         }
         if (metadataOnly) {
           quotaExceeded = true;

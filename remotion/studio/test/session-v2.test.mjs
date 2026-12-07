@@ -801,3 +801,191 @@ test('Step 0: metadata-only migration retry never overwrites newer V2 user media
     dbRaceB.close();
   }
 });
+
+test('F5: metadata-only retry estimateQuota counts only eligible missing media without regressing concurrency or isolation', async () => {
+  const seedTightRetry = async (factory, { partialV1 = false } = {}) => {
+    const cues = makeCues();
+    await seedRealV1Session(factory, {
+      project: makeV1LegacyProject({
+        cues,
+        videoTrack: [clipRef('c1'), clipRef('c2'), ...(partialV1 ? [clipRef('c3')] : [])],
+      }),
+      media: {
+        audio: { name: 'v1-song.mp3', seconds: 10, blob: makeBlob('x'.repeat(200)) },
+        video: partialV1
+          ? null
+          : { name: 'v1-bg.mp4', seconds: 10, blob: makeBlob('x'.repeat(200)) },
+      },
+      clips: {
+        c1: { name: 'clip-1.mp4', seconds: 4, blob: makeBlob('eligible-c1'), version: 'v1-c1' },
+        c2: { name: 'clip-2.mp4', seconds: 4, blob: makeBlob('x'.repeat(200)), version: 'v1-c2' },
+        ...(partialV1
+          ? { c3: { name: 'clip-3.mp4', seconds: 4, blob: makeBlob('missing-on-disk'), version: 'v1-c3' } }
+          : {}),
+      },
+    });
+    if (partialV1) {
+      // Remove c3 blob directly from V1 storage to simulate partial V1 media availability.
+      const v1Db = await new Promise((resolve, reject) => {
+        const req = factory.open('remain-studio', 1);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const tx = v1Db.transaction(['media'], 'readwrite');
+      tx.objectStore('media').delete('clip:c3');
+      await new Promise((res, rej) => {
+        tx.oncomplete = res;
+        tx.onabort = () => rej(tx.error);
+      });
+      v1Db.close();
+    }
+    const db = await v2Session.openStudioDbV2(factory);
+    const initial = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory,
+      v2Db: db,
+      estimateQuota: async () => ({ sufficient: false, availableBytes: 0, requiredBytes: 999 }),
+    });
+    assert.equal(initial.status, 'completed-metadata-only');
+    return db;
+  };
+
+  // 1-7: Deleted clip c2, removed video, different-name replaced audio (no blob or new blob),
+  // same-name replaced existing V2 audio blob, and partially missing V1 c3:
+  // only eligible missing `clip:c1` reaches estimateQuota, so tight 50-byte quota passes!
+  const factory1 = new IDBFactory();
+  const db1 = await seedTightRetry(factory1, { partialV1: true });
+  try {
+    const cur = await v2Session.loadSessionV2(db1);
+    const proj = v2Project.parseProjectFileV2(cur.record.json);
+    // Keep c1 & c3 active, delete c2, rename c3 (relinked name).
+    proj.videoTrack = [proj.videoTrack[0], { ...proj.videoTrack[2], name: 'relinked-c3.mp4' }];
+    const rec = v2Session.buildSessionRecordV2({
+      project: proj,
+      length: proj.durationInFrames,
+      media: { audio: 'v1-song.mp3', video: null },
+    });
+    await v2Session.saveSessionV2(db1, {
+      record: rec,
+      media: {
+        // Same-filename replacement already present in V2 storage -> must be excluded from retry quota.
+        audio: { name: 'v1-song.mp3', seconds: 10, blob: makeBlob('v2-same-filename-audio') },
+        video: null,
+      },
+      expectedWriteId: cur.writeId,
+    });
+
+    const seenKeys = [];
+    const retry = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory1,
+      v2Db: db1,
+      allowMediaRetry: true,
+      estimateQuota: async (candidates) => {
+        seenKeys.push(...candidates.keys());
+        const totalBytes = [...candidates.values()].reduce(
+          (sum, entry) => sum + (entry.blob?.size ?? 0),
+          0,
+        );
+        return { sufficient: totalBytes <= 50, availableBytes: 50, requiredBytes: totalBytes };
+      },
+    });
+    assert.deepEqual(seenKeys, ['clip:c1']);
+    assert.equal(retry.status, 'completed');
+    assert.equal(retry.quotaExceeded, false);
+    assert.deepEqual(retry.missingMedia, { audio: null, video: null, clipIds: ['c3'] });
+
+    const final = await v2Session.loadSessionV2(db1);
+    assert.equal(await final.media.audio.blob.text(), 'v2-same-filename-audio');
+    assert.equal(final.media.video, null);
+    assert.equal(await final.clips.c1.blob.text(), 'eligible-c1');
+    assert.equal(final.clips.c2, undefined);
+    assert.equal(final.clips.c3, undefined);
+  } finally {
+    db1.close();
+  }
+
+  // Different-filename audio & video replacements + existing clip blob -> zero eligible candidates, estimateQuota skipped.
+  const factoryZero = new IDBFactory();
+  const dbZero = await seedTightRetry(factoryZero);
+  try {
+    const cur = await v2Session.loadSessionV2(dbZero);
+    const proj = v2Project.parseProjectFileV2(cur.record.json);
+    proj.videoTrack = [proj.videoTrack[0]];
+    const rec = v2Session.buildSessionRecordV2({
+      project: proj,
+      length: proj.durationInFrames,
+      media: { audio: 'v2-renamed-song.mp3', video: 'v2-renamed-video.mp4' },
+    });
+    await v2Session.saveSessionV2(dbZero, {
+      record: rec,
+      media: {
+        audio: { name: 'v2-renamed-song.mp3', seconds: 8, blob: makeBlob('new-v2-audio') },
+        video: { name: 'v2-renamed-video.mp4', seconds: 8, blob: makeBlob('new-v2-video') },
+      },
+      clips: {
+        c1: { name: 'clip-1.mp4', seconds: 4, blob: makeBlob('existing-v2-c1'), version: 'v2' },
+      },
+      expectedWriteId: cur.writeId,
+    });
+
+    let estimatorCalled = false;
+    const retryZero = await v2Session.migrateV1SessionToV2({
+      indexedDB: factoryZero,
+      v2Db: dbZero,
+      allowMediaRetry: true,
+      estimateQuota: async () => {
+        estimatorCalled = true;
+        return { sufficient: false, availableBytes: 0, requiredBytes: 1 };
+      },
+    });
+    assert.equal(estimatorCalled, false);
+    assert.equal(retryZero.status, 'completed');
+    assert.equal(retryZero.quotaExceeded, false);
+    const afterZero = await v2Session.loadSessionV2(dbZero);
+    assert.equal(await afterZero.clips.c1.blob.text(), 'existing-v2-c1');
+    assert.equal(afterZero.clips.c2, undefined);
+  } finally {
+    dbZero.close();
+  }
+
+  // 8: Concurrent edit between estimateQuota and Phase 4 commit triggers skipped-concurrent-winner.
+  const factoryRace = new IDBFactory();
+  const dbRaceA = await seedTightRetry(factoryRace);
+  const dbRaceB = await v2Session.openStudioDbV2(factoryRace);
+  try {
+    const raceOutcome = await v2Session.migrateV1SessionToV2({
+      indexedDB: factoryRace,
+      v2Db: dbRaceA,
+      allowMediaRetry: true,
+      estimateQuota: async (candidates) => {
+        assert.ok(candidates.has('clip:c1'));
+        const curB = await v2Session.loadSessionV2(dbRaceB);
+        const projB = v2Project.parseProjectFileV2(curB.record.json);
+        const recB = v2Session.buildSessionRecordV2({
+          project: projB,
+          length: projB.durationInFrames,
+          media: { audio: 'winner-during-quota.mp3', video: null },
+        });
+        await v2Session.saveSessionV2(dbRaceB, {
+          record: recB,
+          media: {
+            audio: {
+              name: 'winner-during-quota.mp3',
+              seconds: 9,
+              blob: makeBlob('winner-bytes'),
+            },
+            video: null,
+          },
+          expectedWriteId: curB.writeId,
+        });
+        return { sufficient: true, availableBytes: 10_000, requiredBytes: 100 };
+      },
+    });
+    assert.equal(raceOutcome.status, 'skipped-concurrent-winner');
+    assert.equal(raceOutcome.committed, false);
+    const winner = await v2Session.loadSessionV2(dbRaceB);
+    assert.equal(await winner.media.audio.blob.text(), 'winner-bytes');
+  } finally {
+    dbRaceA.close();
+    dbRaceB.close();
+  }
+});
