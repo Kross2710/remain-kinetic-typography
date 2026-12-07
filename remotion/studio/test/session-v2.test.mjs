@@ -989,3 +989,257 @@ test('F5: metadata-only retry estimateQuota counts only eligible missing media w
     dbRaceB.close();
   }
 });
+
+test('F5a: insufficient quota during metadata-only retry preserves CAS base, updates failed lists, recovers on later retry, and blocks concurrent writers', async () => {
+  const seedRetryFixture = async (factory) => {
+    const cues = makeCues();
+    await seedRealV1Session(factory, {
+      project: makeV1LegacyProject({
+        cues,
+        videoTrack: [clipRef('c1'), clipRef('c2')],
+      }),
+      media: {
+        audio: { name: 'v1-song.mp3', seconds: 10, blob: makeBlob('v1-audio-bytes') },
+        video: { name: 'v1-bg.mp4', seconds: 10, blob: makeBlob('v1-video-bytes') },
+      },
+      clips: {
+        c1: { name: 'clip-1.mp4', seconds: 4, blob: makeBlob('eligible-c1'), version: 'v1-c1' },
+        c2: { name: 'clip-2.mp4', seconds: 4, blob: makeBlob('v1-c2-bytes'), version: 'v1-c2' },
+      },
+    });
+    const db = await v2Session.openStudioDbV2(factory);
+    const initial = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory,
+      v2Db: db,
+      estimateQuota: async () => ({ sufficient: false, availableBytes: 0, requiredBytes: 999 }),
+    });
+    assert.equal(initial.status, 'completed-metadata-only');
+    assert.deepEqual(initial.failedKinds, ['audio', 'video']);
+    assert.deepEqual(initial.failedClipIds, ['c1', 'c2']);
+
+    // Mutate V2: delete c2, explicitly remove video, replace same-named audio with new V2 bytes.
+    const cur = await v2Session.loadSessionV2(db);
+    const proj = v2Project.parseProjectFileV2(cur.record.json);
+    proj.videoTrack = [proj.videoTrack[0]];
+    const rec = v2Session.buildSessionRecordV2({
+      project: proj,
+      length: proj.durationInFrames,
+      media: { audio: 'v1-song.mp3', video: null },
+    });
+    const saved = await v2Session.saveSessionV2(db, {
+      record: rec,
+      media: {
+        audio: { name: 'v1-song.mp3', seconds: 10, blob: makeBlob('v2-same-filename-audio') },
+        video: null,
+      },
+      expectedWriteId: cur.writeId,
+    });
+    assert.equal(saved.committed, true);
+    return { db, expectedJson: rec.json };
+  };
+
+  // 1-6, 9: Genuine insufficient quota on retry -> completed-metadata-only with updated failed lists, then subsequent retry recovers.
+  const factory1 = new IDBFactory();
+  const { db: db1, expectedJson } = await seedRetryFixture(factory1);
+  try {
+    const quotaKeys = [];
+    const retryInsufficient = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory1,
+      v2Db: db1,
+      allowMediaRetry: true,
+      estimateQuota: async (candidates) => {
+        quotaKeys.push([...candidates.keys()]);
+        return { sufficient: false, availableBytes: 1, requiredBytes: 11 };
+      },
+    });
+    assert.deepEqual(quotaKeys, [['clip:c1']]);
+    assert.equal(retryInsufficient.status, 'completed-metadata-only');
+    assert.equal(retryInsufficient.committed, true);
+    assert.equal(retryInsufficient.verified, true);
+    assert.equal(retryInsufficient.quotaExceeded, true);
+    assert.deepEqual(retryInsufficient.failedKinds, []);
+    assert.deepEqual(retryInsufficient.failedClipIds, ['c1']);
+    assert.deepEqual(retryInsufficient.missingMedia, { audio: null, video: null, clipIds: ['c1'] });
+
+    const persistedState = await v2Session.readMigrationState(db1);
+    assert.equal(persistedState.status, 'completed-metadata-only');
+    assert.deepEqual(persistedState.failedKinds, []);
+    assert.deepEqual(persistedState.failedClipIds, ['c1']);
+
+    const midLoad = await v2Session.loadSessionV2(db1);
+    assert.equal(midLoad.record.json, expectedJson);
+    assert.equal(await midLoad.media.audio.blob.text(), 'v2-same-filename-audio');
+    assert.equal(midLoad.media.video, null);
+    assert.equal(midLoad.clips.c1, undefined);
+    assert.equal(midLoad.clips.c2, undefined);
+
+    // Subsequent retry succeeds once sufficient quota becomes available.
+    const retryRecover = await v2Session.migrateV1SessionToV2({
+      indexedDB: factory1,
+      v2Db: db1,
+      allowMediaRetry: true,
+      estimateQuota: async (candidates) => {
+        assert.deepEqual([...candidates.keys()], ['clip:c1']);
+        return { sufficient: true, availableBytes: 1000, requiredBytes: 11 };
+      },
+    });
+    assert.equal(retryRecover.status, 'completed');
+    assert.equal(retryRecover.committed, true);
+    assert.equal(retryRecover.verified, true);
+    assert.equal(retryRecover.quotaExceeded, false);
+    assert.deepEqual(retryRecover.failedKinds, []);
+    assert.deepEqual(retryRecover.failedClipIds, []);
+    assert.deepEqual(retryRecover.missingMedia, { audio: null, video: null, clipIds: [] });
+
+    const finalState = await v2Session.readMigrationState(db1);
+    assert.equal(finalState.status, 'completed');
+    assert.deepEqual(finalState.failedKinds, []);
+    assert.deepEqual(finalState.failedClipIds, []);
+
+    const finalLoad = await v2Session.loadSessionV2(db1);
+    assert.equal(finalLoad.record.json, expectedJson);
+    assert.equal(await finalLoad.media.audio.blob.text(), 'v2-same-filename-audio');
+    assert.equal(finalLoad.media.video, null);
+    assert.equal(await finalLoad.clips.c1.blob.text(), 'eligible-c1');
+    assert.equal(finalLoad.clips.c2, undefined);
+
+    // Verify V1 remain-studio stayed completely untouched.
+    const v1Check = await v1Session.openStudioDb(factory1);
+    const v1SessionData = await v1Session.loadSession(v1Check);
+    assert.equal(await v1SessionData.media.audio.blob.text(), 'v1-audio-bytes');
+    assert.equal(await v1SessionData.media.video.blob.text(), 'v1-video-bytes');
+    assert.equal(await v1SessionData.clips.c2.blob.text(), 'v1-c2-bytes');
+    v1Check.close();
+  } finally {
+    db1.close();
+  }
+
+  // 7: Concurrent writer during estimateQuota when estimateQuota returns sufficient: false triggers skipped-concurrent-winner.
+  const factoryRace = new IDBFactory();
+  const { db: dbRaceA } = await seedRetryFixture(factoryRace);
+  const dbRaceB = await v2Session.openStudioDbV2(factoryRace);
+  try {
+    const raceOutcome = await v2Session.migrateV1SessionToV2({
+      indexedDB: factoryRace,
+      v2Db: dbRaceA,
+      allowMediaRetry: true,
+      estimateQuota: async () => {
+        const curB = await v2Session.loadSessionV2(dbRaceB);
+        const projB = v2Project.parseProjectFileV2(curB.record.json);
+        const recB = v2Session.buildSessionRecordV2({
+          project: projB,
+          length: projB.durationInFrames,
+          media: { audio: 'winner-insufficient-quota.mp3', video: null },
+        });
+        await v2Session.saveSessionV2(dbRaceB, {
+          record: recB,
+          media: {
+            audio: {
+              name: 'winner-insufficient-quota.mp3',
+              seconds: 9,
+              blob: makeBlob('winner-bytes'),
+            },
+            video: null,
+          },
+          expectedWriteId: curB.writeId,
+        });
+        return { sufficient: false, availableBytes: 0, requiredBytes: 11 };
+      },
+    });
+    assert.equal(raceOutcome.status, 'skipped-concurrent-winner');
+    assert.equal(raceOutcome.committed, false);
+    const winner = await v2Session.loadSessionV2(dbRaceB);
+    assert.equal(await winner.media.audio.blob.text(), 'winner-bytes');
+  } finally {
+    dbRaceA.close();
+    dbRaceB.close();
+  }
+
+  // 8a: Commit-time QuotaExceededError fallback preserves capturedRetryBaseWriteId without false conflict.
+  const factoryFallback = new IDBFactory();
+  const { db: dbFallback } = await seedRetryFixture(factoryFallback);
+  try {
+    let injected = false;
+    const wrapped = overridePuts(dbFallback, (storeName) => {
+      if (!injected && storeName === v2Session.SESSION_STORE_V2) {
+        injected = true;
+        throw new DOMException('quota exceeded at retry commit', 'QuotaExceededError');
+      }
+    });
+    const fallbackOutcome = await v2Session.migrateV1SessionToV2({
+      indexedDB: factoryFallback,
+      v2Db: {
+        transaction: (...args) =>
+          args[1] === 'readwrite' ? wrapped.transaction(...args) : dbFallback.transaction(...args),
+      },
+      allowMediaRetry: true,
+      estimateQuota: async () => ({ sufficient: true, availableBytes: 1000, requiredBytes: 11 }),
+    });
+    assert.equal(injected, true);
+    assert.equal(fallbackOutcome.status, 'completed-metadata-only');
+    assert.equal(fallbackOutcome.committed, true);
+    assert.equal(fallbackOutcome.verified, true);
+    assert.equal(fallbackOutcome.quotaExceeded, true);
+    assert.deepEqual(fallbackOutcome.failedKinds, []);
+    assert.deepEqual(fallbackOutcome.failedClipIds, ['c1']);
+  } finally {
+    dbFallback.close();
+  }
+
+  // 8b: Concurrent writer racing between aborted commitMigration(false) and fallback commitMigration(true) is still rejected.
+  const factoryFallbackRace = new IDBFactory();
+  const { db: dbFallbackA } = await seedRetryFixture(factoryFallbackRace);
+  const dbFallbackB = await v2Session.openStudioDbV2(factoryFallbackRace);
+  try {
+    let injected = false;
+    const wrappedRace = overridePuts(dbFallbackA, (storeName) => {
+      if (!injected && storeName === v2Session.SESSION_STORE_V2) {
+        injected = true;
+        throw new DOMException('quota exceeded before fallback race', 'QuotaExceededError');
+      }
+    });
+    const fallbackRaceOutcome = await v2Session.migrateV1SessionToV2({
+      indexedDB: factoryFallbackRace,
+      v2Db: {
+        transaction: (...args) =>
+          args[1] === 'readwrite'
+            ? wrappedRace.transaction(...args)
+            : dbFallbackA.transaction(...args),
+      },
+      allowMediaRetry: true,
+      hooks: {
+        async beforeCommit({ metadataOnly }) {
+          if (metadataOnly) {
+            const curB = await v2Session.loadSessionV2(dbFallbackB);
+            const projB = v2Project.parseProjectFileV2(curB.record.json);
+            const recB = v2Session.buildSessionRecordV2({
+              project: projB,
+              length: projB.durationInFrames,
+              media: { audio: 'fallback-race-winner.mp3', video: null },
+            });
+            await v2Session.saveSessionV2(dbFallbackB, {
+              record: recB,
+              media: {
+                audio: {
+                  name: 'fallback-race-winner.mp3',
+                  seconds: 9,
+                  blob: makeBlob('fallback-winner-bytes'),
+                },
+                video: null,
+              },
+              expectedWriteId: curB.writeId,
+            });
+          }
+        },
+      },
+    });
+    assert.equal(injected, true);
+    assert.equal(fallbackRaceOutcome.status, 'skipped-concurrent-winner');
+    assert.equal(fallbackRaceOutcome.committed, false);
+    const winnerAfter = await v2Session.loadSessionV2(dbFallbackB);
+    assert.equal(await winnerAfter.media.audio.blob.text(), 'fallback-winner-bytes');
+  } finally {
+    dbFallbackA.close();
+    dbFallbackB.close();
+  }
+});

@@ -14,9 +14,11 @@ import { startStudioServer } from '../server.mjs';
 
 const profileDir = await mkdtemp(join(tmpdir(), 'remain-v2-idb-profile-'));
 const f5ProfileDir = await mkdtemp(join(tmpdir(), 'remain-v2-f5-profile-'));
+const f5aRaceProfileDir = await mkdtemp(join(tmpdir(), 'remain-v2-f5a-race-profile-'));
 let server;
 let context;
 let f5Context;
+let f5aRaceContext;
 
 try {
   server = await startStudioServer({ port: 0, dev: true, bindHost: '127.0.0.1' });
@@ -251,6 +253,21 @@ try {
       expectedWriteId: cur.writeId,
     });
 
+    // F5a Step 1: Genuine insufficient quota during metadata-only retry with no concurrent writer.
+    const insufficientKeysSeen = [];
+    const retryInsufficient = await v2Session.migrateV1SessionToV2({
+      v2Db,
+      allowMediaRetry: true,
+      estimateQuota: async (candidates) => {
+        insufficientKeysSeen.push(...candidates.keys());
+        return { sufficient: false, availableBytes: 1, requiredBytes: 5 };
+      },
+    });
+    const stateAfterInsufficient = await v2Session.readMigrationState(v2Db);
+    const mid = await v2Session.loadSessionV2(v2Db);
+    const midAudioText = await mid.media.audio?.blob?.text();
+
+    // F5a Step 2: Subsequent retry recovers eligible clip once sufficient quota becomes available.
     const estimateQuotaKeysSeen = [];
     const retry = await v2Session.migrateV1SessionToV2({
       v2Db,
@@ -262,6 +279,7 @@ try {
       },
     });
 
+    const finalState = await v2Session.readMigrationState(v2Db);
     const final = await v2Session.loadSessionV2(v2Db);
     const finalParsed = v2Project.parseProjectFileV2(final.record.json);
     const c1Text = await final.clips.c1?.blob?.text();
@@ -274,8 +292,23 @@ try {
     v1After.close();
 
     return {
+      insufficientKeysSeen,
+      retryInsufficientStatus: retryInsufficient.status,
+      retryInsufficientCommitted: retryInsufficient.committed,
+      retryInsufficientVerified: retryInsufficient.verified,
+      retryInsufficientQuotaExceeded: retryInsufficient.quotaExceeded,
+      retryInsufficientFailedKinds: retryInsufficient.failedKinds,
+      retryInsufficientFailedClipIds: retryInsufficient.failedClipIds,
+      stateAfterInsufficientFailedKinds: stateAfterInsufficient?.failedKinds,
+      stateAfterInsufficientFailedClipIds: stateAfterInsufficient?.failedClipIds,
+      midC1Missing: mid.clips.c1 === undefined,
+      midAudioText,
       retryStatus: retry.status,
+      retryCommitted: retry.committed,
+      retryVerified: retry.verified,
       quotaExceeded: retry.quotaExceeded,
+      finalFailedKinds: finalState?.failedKinds,
+      finalFailedClipIds: finalState?.failedClipIds,
       estimateQuotaKeysSeen,
       c1Text,
       c2MissingInV2: final.clips.c2 === undefined,
@@ -285,8 +318,24 @@ try {
     };
   });
 
+  assert.deepEqual(f5Result.insufficientKeysSeen, ['clip:c1']);
+  assert.equal(f5Result.retryInsufficientStatus, 'completed-metadata-only');
+  assert.equal(f5Result.retryInsufficientCommitted, true);
+  assert.equal(f5Result.retryInsufficientVerified, true);
+  assert.equal(f5Result.retryInsufficientQuotaExceeded, true);
+  assert.deepEqual(f5Result.retryInsufficientFailedKinds, []);
+  assert.deepEqual(f5Result.retryInsufficientFailedClipIds, ['c1']);
+  assert.deepEqual(f5Result.stateAfterInsufficientFailedKinds, []);
+  assert.deepEqual(f5Result.stateAfterInsufficientFailedClipIds, ['c1']);
+  assert.equal(f5Result.midC1Missing, true);
+  assert.equal(f5Result.midAudioText, 'v2-audio-new');
+
   assert.equal(f5Result.retryStatus, 'completed');
+  assert.equal(f5Result.retryCommitted, true);
+  assert.equal(f5Result.retryVerified, true);
   assert.equal(f5Result.quotaExceeded, false);
+  assert.deepEqual(f5Result.finalFailedKinds, []);
+  assert.deepEqual(f5Result.finalFailedClipIds, []);
   assert.deepEqual(f5Result.estimateQuotaKeysSeen, ['clip:c1']);
   assert.equal(f5Result.c1Text, 'c1-ok');
   assert.equal(f5Result.c2MissingInV2, true);
@@ -295,8 +344,91 @@ try {
   assert.equal(f5Result.v1Untouched, true);
   assert.deepEqual(f5PageErrors, []);
 
-  console.log('Chromium IndexedDB V2 persistence, rollback isolation, and retry quota verified.');
+  // F5a Step 3: Concurrent writer during insufficient-quota estimateQuota still triggers skipped-concurrent-winner in real Chromium IDB.
+  await f5Context.close();
+  f5Context = null;
+  f5aRaceContext = await chromium.launchPersistentContext(f5aRaceProfileDir, {
+    executablePath: status.path,
+    headless: true,
+    args: ['--no-sandbox'],
+  });
+  const racePage = f5aRaceContext.pages()[0] ?? (await f5aRaceContext.newPage());
+  racePage.setDefaultTimeout(10000);
+  const raceErrors = [];
+  racePage.on('pageerror', (err) => raceErrors.push(err.message));
+  await racePage.route(`${baseUrl}/__v2-idb-harness.html`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><html><head><meta charset="utf-8"></head><body>v2-idb-f5a-race</body></html>',
+    });
+  });
+  await racePage.goto(`${baseUrl}/__v2-idb-harness.html`);
+
+  const raceResult = await racePage.evaluate(async () => {
+    const v1Session = await import('/session.mjs');
+    const v1Effects = await import('/effects.mjs');
+    const v1Project = await import('/project.mjs');
+    const v2Session = await import('/session-v2.mjs');
+    const v2Project = await import('/project-v2.mjs');
+
+    const cues = v1Project.importLyrics('[00:00.00]Race line one\n[00:03.00]Race line two', 8);
+    const v1Db = await v1Session.openStudioDb();
+    const v1Rec = v1Session.buildSessionRecord({
+      project: { width: 720, height: 1280, durationInFrames: 240, cues, effect: v1Effects.PRESETS.classic },
+      cues,
+      length: 240,
+      media: { audio: { name: 'song.mp3', seconds: 8 }, video: null },
+    });
+    await v1Session.saveSession(v1Db, {
+      record: v1Rec,
+      media: { audio: { name: 'song.mp3', seconds: 8, blob: new Blob(['v1-song']) }, video: null },
+      clips: {},
+    });
+    v1Db.close();
+
+    const v2DbA = await v2Session.openStudioDbV2();
+    const v2DbB = await v2Session.openStudioDbV2();
+    await v2Session.migrateV1SessionToV2({
+      v2Db: v2DbA,
+      estimateQuota: async () => ({ sufficient: false, availableBytes: 0, requiredBytes: 100 }),
+    });
+
+    const outcome = await v2Session.migrateV1SessionToV2({
+      v2Db: v2DbA,
+      allowMediaRetry: true,
+      estimateQuota: async () => {
+        const curB = await v2Session.loadSessionV2(v2DbB);
+        const parsedB = v2Project.parseProjectFileV2(curB.record.json);
+        const nextRecB = v2Session.buildSessionRecordV2({
+          project: parsedB,
+          length: parsedB.durationInFrames,
+          media: { audio: 'winner.mp3', video: null },
+        });
+        await v2Session.saveSessionV2(v2DbB, {
+          record: nextRecB,
+          media: { audio: { name: 'winner.mp3', seconds: 8, blob: new Blob(['chromium-winner']) }, video: null },
+          expectedWriteId: curB.writeId,
+        });
+        return { sufficient: false, availableBytes: 0, requiredBytes: 100 };
+      },
+    });
+
+    const after = await v2Session.loadSessionV2(v2DbB);
+    const winnerAudio = await after.media.audio?.blob?.text();
+    v2DbA.close();
+    v2DbB.close();
+    return { status: outcome.status, committed: outcome.committed, winnerAudio };
+  });
+
+  assert.equal(raceResult.status, 'skipped-concurrent-winner');
+  assert.equal(raceResult.committed, false);
+  assert.equal(raceResult.winnerAudio, 'chromium-winner');
+  assert.deepEqual(raceErrors, []);
+
+  console.log('Chromium IndexedDB V2 persistence, rollback isolation, retry quota, and F5a CAS verified.');
 } finally {
+  await f5aRaceContext?.close().catch(() => {});
   await f5Context?.close().catch(() => {});
   await context?.close().catch(() => {});
   if (server?.listening) {
@@ -305,4 +437,5 @@ try {
   }
   await rm(profileDir, { recursive: true, force: true }).catch(() => {});
   await rm(f5ProfileDir, { recursive: true, force: true }).catch(() => {});
+  await rm(f5aRaceProfileDir, { recursive: true, force: true }).catch(() => {});
 }

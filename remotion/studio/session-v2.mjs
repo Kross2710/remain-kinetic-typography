@@ -816,11 +816,12 @@ export async function migrateV1SessionToV2({
           };
         }
       } else {
-        const expected = metadataOnly
-          ? capturedRetryBaseWriteId
-          : expectedRetryWriteId !== undefined
-            ? expectedRetryWriteId
-            : initialPhase1WriteId;
+        const expected =
+          metadataOnly && capturedRetryBaseWriteId !== undefined
+            ? capturedRetryBaseWriteId
+            : expectedRetryWriteId !== undefined
+              ? expectedRetryWriteId
+              : initialPhase1WriteId;
         if ((existingSession?.writeId ?? null) !== expected) {
           await complete;
           return {
