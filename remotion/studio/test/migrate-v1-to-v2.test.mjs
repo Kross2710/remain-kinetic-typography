@@ -93,7 +93,10 @@ test('migrates all 32 Boolean combinations of shared motion accurately for class
       }
 
       if (motion.wipe) {
-        assert.equal(project.style.effects.wordAnim.id, 'karaoke-wipe');
+        assert.deepEqual(project.style.effects.wordAnim, {
+          id: 'karaoke-wipe',
+          emphasisTiming: preset === 'classic' ? 'active' : 'always',
+        });
       } else {
         const defaultWord = {
           classic: 'classic-snap',
@@ -184,9 +187,27 @@ test('preserves full ownership for cue.effect overrides and sparse inheritance f
   assert.equal(resCue0.resolved.appearance.color, PRESETS.aurora.color);
   assert.equal(resCue0.resolved.effects.exit.id, 'aurora-trail');
   assert.equal(resCue1.resolved.appearance.color, '#ffffff');
-  assert.equal(resCue1.resolved.effects.wordAnim.id, 'karaoke-wipe');
+  assert.deepEqual(resCue1.resolved.effects.wordAnim, {
+    id: 'karaoke-wipe',
+    emphasisTiming: 'active',
+  });
   assert.equal(resCue1.resolved.effects.hookEntrance, undefined);
   assert.equal(resCue1.resolved.effects.continuous.id, 'none');
+
+  // Cue-level motion.wipe inside Aurora & Whisper migrates to emphasisTiming: 'always'.
+  const auroraCueWipe = makeBaseV1('aurora', { wipe: false });
+  auroraCueWipe.cues[1].motion = { wipe: true };
+  assert.deepEqual(migrateV1ToV2(auroraCueWipe).project.cues[1].styleOverride.effects.wordAnim, {
+    id: 'karaoke-wipe',
+    emphasisTiming: 'always',
+  });
+
+  const whisperCueWipe = makeBaseV1('whisper', { wipe: false });
+  whisperCueWipe.cues[1].motion = { wipe: true };
+  assert.deepEqual(migrateV1ToV2(whisperCueWipe).project.cues[1].styleOverride.effects.wordAnim, {
+    id: 'karaoke-wipe',
+    emphasisTiming: 'always',
+  });
 });
 
 test('pins mixed Flow + cinematic lines and preserves background, media tri-state, attachments, ranges, and Web Match', () => {

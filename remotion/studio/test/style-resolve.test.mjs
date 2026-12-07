@@ -379,3 +379,43 @@ test('resolveCueStyle reports accurate participatesInStageHistory across stages 
   const webMatch = cloneTemplateStyle('web-match');
   assert.equal(resolveCueStyle(webMatch, {}).effective.participatesInStageHistory, false);
 });
+
+test('F3 & F4: whisper-grapheme requires no hook when selected directly and karaoke-wipe inherits emphasisTiming', () => {
+  const directGrapheme = cloneTemplateStyle('classic');
+  directGrapheme.effects.entrance = { id: 'whisper-grapheme', duration: 0.52 };
+  const nonHookDirect = resolveCueStyle(directGrapheme, { hook: false });
+  assert.equal(nonHookDirect.effective.entrance.id, 'whisper-grapheme');
+  assert.equal(nonHookDirect.diagnostics.length, 0);
+
+  // Project karaoke-wipe with always timing inherits across { id: 'karaoke-wipe' } cue override;
+  // switching from another wordAnim to karaoke-wipe hydrates documented default 'active'.
+  const projectAlwaysWipe = cloneTemplateStyle('aurora');
+  projectAlwaysWipe.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+  const sameIdCue = resolveCueStyle(projectAlwaysWipe, {
+    styleOverride: { effects: { wordAnim: { id: 'karaoke-wipe' } } },
+  });
+  assert.deepEqual(sameIdCue.effective.wordAnim, {
+    id: 'karaoke-wipe',
+    emphasisTiming: 'always',
+  });
+
+  const switchedToWipe = resolveCueStyle(cloneTemplateStyle('indie-rnb'), {
+    styleOverride: { effects: { wordAnim: { id: 'karaoke-wipe' } } },
+  });
+  assert.deepEqual(switchedToWipe.effective.wordAnim, {
+    id: 'karaoke-wipe',
+    emphasisTiming: 'active',
+  });
+
+  const targetAlways = cloneTemplateStyle('aurora');
+  targetAlways.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+  const diff = diffStyleToOverride(projectAlwaysWipe, targetAlways);
+  assert.equal(diff, undefined);
+
+  const overrideWithTiming = {
+    effects: { wordAnim: { id: 'karaoke-wipe', emphasisTiming: 'always' } },
+  };
+  assert.deepEqual(resetOverridePath(overrideWithTiming, 'effects.wordAnim.emphasisTiming'), {
+    effects: { wordAnim: { id: 'karaoke-wipe' } },
+  });
+});

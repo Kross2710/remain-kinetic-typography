@@ -35,6 +35,7 @@ test('EFFECT_REGISTRY exposes all categories and deeply freezes metadata', () =>
     diagnosticCodes: ['STAGE_SUPERSEDES_TRAIL'],
   });
   assert.equal(getEffectDefinition('entrance', 'ink-reveal').compatibility.requiresHook, true);
+  assert.equal(getEffectDefinition('entrance', 'whisper-grapheme').compatibility.requiresHook, false);
   assert.deepEqual(getEffectDefinition('entrance', 'ink-reveal').ownedChannels, [
     'grapheme-opacity',
     'grapheme-blur',
@@ -46,6 +47,9 @@ test('EFFECT_REGISTRY exposes all categories and deeply freezes metadata', () =>
   assert.deepEqual(getEffectDefinition('wordAnim', 'karaoke-wipe').ownedChannels, [
     'grapheme-color',
   ]);
+  assert.deepEqual(getEffectDefinition('wordAnim', 'karaoke-wipe').defaultParams, {
+    emphasisTiming: 'active',
+  });
 
   assert.throws(() => getEffectDefinition('bogus', 'none'), /Danh mục/);
   assert.throws(() => getEffectDefinition('exit', 'aurora-rise'), /không tồn tại/);
@@ -71,6 +75,17 @@ test('createCompleteSlot and buildCompleteSlot hydrate defaults and reject forei
 
   const driftDefault = createCompleteSlot('continuous', 'whisper-drift');
   assert.deepEqual(driftDefault, { id: 'whisper-drift', amountEm: -0.16 });
+
+  const wipeDefault = createCompleteSlot('wordAnim', 'karaoke-wipe');
+  assert.deepEqual(wipeDefault, { id: 'karaoke-wipe', emphasisTiming: 'active' });
+
+  const wipeAlways = createCompleteSlot('wordAnim', 'karaoke-wipe', { emphasisTiming: 'always' });
+  assert.deepEqual(wipeAlways, { id: 'karaoke-wipe', emphasisTiming: 'always' });
+
+  assert.throws(
+    () => createCompleteSlot('wordAnim', 'karaoke-wipe', { emphasisTiming: 'invalid' }),
+    /karaoke-wipe\.emphasisTiming/,
+  );
 
   assert.throws(
     () => buildCompleteSlot('entrance', { id: 'fade-in', stagger: 0.05 }),
@@ -119,6 +134,19 @@ test('validateCompleteSlot and validateSlotOverride enforce strict complete vs s
   assert.throws(
     () => validateSlotOverride('exit', { id: 'aurora-trail', duration: 5 }),
     /duration/,
+  );
+
+  // Documented pre-release default normalization for newly added karaoke-wipe.emphasisTiming:
+  assert.deepEqual(validateCompleteSlot('wordAnim', { id: 'karaoke-wipe' }), {
+    id: 'karaoke-wipe',
+    emphasisTiming: 'active',
+  });
+  const sparseWipe = validateSlotOverride('wordAnim', { id: 'karaoke-wipe' });
+  assert.deepEqual(sparseWipe, { id: 'karaoke-wipe' });
+  assert.equal('emphasisTiming' in sparseWipe, false);
+  assert.throws(
+    () => validateSlotOverride('wordAnim', { id: 'karaoke-wipe', emphasisTiming: 'bogus' }),
+    /emphasisTiming/,
   );
 });
 

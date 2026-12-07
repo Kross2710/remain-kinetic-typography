@@ -15,6 +15,8 @@ export const RENDER_STRATEGIES = Object.freeze(['native', 'web-match']);
 
 export const FLOW_PARTICIPATION_MODES = Object.freeze(['auto', 'pinned']);
 
+export const KARAOKE_EMPHASIS_TIMINGS = Object.freeze(['active', 'always']);
+
 /** Deeply freezes plain objects and arrays used as immutable definitions. */
 export function deepFreeze(value) {
   if (!value || typeof value !== 'object') {
@@ -85,6 +87,7 @@ function defineEffect({
   label,
   defaultParams = {},
   paramBounds = {},
+  defaultNormalizedParams = [],
   ownedChannels = [],
   strategies = ['native'],
   compatibility = {},
@@ -96,6 +99,7 @@ function defineEffect({
     strategies,
     defaultParams,
     paramBounds,
+    defaultNormalizedParams,
     ownedChannels,
     compatibility: {
       requiresHook: Boolean(compatibility.requiresHook),
@@ -180,10 +184,7 @@ export const EFFECT_REGISTRY = deepFreeze({
       defaultParams: { duration: 0.52 },
       paramBounds: { duration: DURATION_BOUNDS },
       ownedChannels: ['grapheme-opacity', 'grapheme-blur'],
-      compatibility: {
-        requiresHook: true,
-      },
-      label: 'Whisper Hook · Từng ký tự thì thầm',
+      label: 'Whisper Grapheme · Từng ký tự thì thầm',
     }),
     'web-entry': defineEffect({
       id: 'web-entry',
@@ -281,6 +282,11 @@ export const EFFECT_REGISTRY = deepFreeze({
       id: 'karaoke-wipe',
       category: 'wordAnim',
       scope: 'line',
+      defaultParams: { emphasisTiming: 'active' },
+      paramBounds: {
+        emphasisTiming: { values: KARAOKE_EMPHASIS_TIMINGS },
+      },
+      defaultNormalizedParams: ['emphasisTiming'],
       ownedChannels: ['grapheme-color'],
       label: 'Karaoke Wipe · Sáng từng ký tự',
     }),
@@ -370,8 +376,18 @@ function validateDefinedParams(def, params, rejectUnknownKeys) {
     if (value === undefined) {
       continue;
     }
-    const { min, max } = def.paramBounds[key];
-    validated[key] = assertFiniteInRange(value, min, max, `${def.id}.${key}`);
+    const constraint = def.paramBounds[key];
+    if (Array.isArray(constraint.values)) {
+      if (typeof value !== 'string' || !constraint.values.includes(value)) {
+        throw new Error(
+          `Giá trị "${def.id}.${key}" không hợp lệ (chấp nhận ${constraint.values.join(', ')}, nhận ${String(value)}).`,
+        );
+      }
+      validated[key] = value;
+    } else {
+      const { min, max } = constraint;
+      validated[key] = assertFiniteInRange(value, min, max, `${def.id}.${key}`);
+    }
   }
   return validated;
 }
@@ -414,6 +430,10 @@ export function validateCompleteSlot(category, slot) {
   const validated = validateDefinedParams(def, slot, true);
   for (const requiredKey of Object.keys(def.defaultParams)) {
     if (!Object.hasOwn(validated, requiredKey)) {
+      if (def.defaultNormalizedParams?.includes(requiredKey)) {
+        validated[requiredKey] = def.defaultParams[requiredKey];
+        continue;
+      }
       throw new Error(
         `Slot hoàn chỉnh "${def.id}" thiếu tham số bắt buộc "${requiredKey}".`,
       );

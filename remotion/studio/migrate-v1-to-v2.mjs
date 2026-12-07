@@ -97,7 +97,9 @@ function buildExitFromV1(effect) {
 
 function buildWordAnimFromV1(effect, resolvedMotion) {
   if (resolvedMotion.wipe) {
-    return { id: 'karaoke-wipe' };
+    const emphasisTiming =
+      effect.preset === 'aurora' || effect.preset === 'whisper' ? 'always' : 'active';
+    return { id: 'karaoke-wipe', emphasisTiming };
   }
   if (effect.fade === true) {
     return { id: 'none' };
@@ -279,7 +281,7 @@ function buildMotionOnlyOverride(projectEffect, cueMotion, warnings, pathPrefix)
   }
   if (Object.hasOwn(cueMotion, 'wipe')) {
     effects.wordAnim = cueMotion.wipe
-      ? { id: 'karaoke-wipe' }
+      ? buildWordAnimFromV1(projectEffect, { wipe: true })
       : buildWordAnimFromV1(projectEffect, { wipe: false });
   }
   if (Object.hasOwn(cueMotion, 'drift')) {

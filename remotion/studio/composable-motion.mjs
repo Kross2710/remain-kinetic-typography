@@ -125,7 +125,7 @@ export function computeComposableLineState({
   // 1. Entrance channel resolution (mutually exclusive entrance module per cue).
   const isHook = cue.hook === true;
   const inkActive = entrance.id === 'ink-reveal' && isHook;
-  const whisperGraphemeActive = entrance.id === 'whisper-grapheme' && isHook;
+  const whisperGraphemeActive = entrance.id === 'whisper-grapheme';
 
   let entryEnd = 0;
   let entranceOpacity = 1;
@@ -284,7 +284,8 @@ export function computeComposableLineState({
     } else if (wordAnim.id === 'karaoke-wipe') {
       colorMix = 0;
       wordActiveOpacity = 1;
-      boldEmphasis = emphasized && highlighted;
+      boldEmphasis =
+        wordAnim.emphasisTiming === 'always' ? emphasized : emphasized && highlighted;
     }
 
     // Single-weight bundled fonts (Cormorant Garamond 500 italic, HK97 Serif 400 italic)

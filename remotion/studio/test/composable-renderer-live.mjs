@@ -556,6 +556,91 @@ try {
   assert.equal(f2Dom.outgoingCount, 1, 'Cue 0 long trail must stay outgoing after Cue 1 expires');
   crossResults.push({ id: 'case-16-f1-whisper-bottom-and-f2-mixed-trails', pass: true });
 
+  // Case 18 (F3): whisper-grapheme directly animates ordinary non-hook cue while whisper hookEntrance stays conditional
+  const directGrapheme = v2Project({
+    templateId: 'classic',
+    cues: [makeCue('Direct grapheme non hook', 0, { hook: false })],
+    mutateStyle: (s) => {
+      s.effects.entrance = { id: 'whisper-grapheme', duration: 0.52 };
+    },
+  });
+  await app.show(directGrapheme, 5);
+  const f3Direct = await inspectDom();
+  assert.equal(f3Direct.entranceId, 'whisper-grapheme');
+  assert.ok(f3Direct.glyphStats.whisperLetter > 0, 'non-hook direct whisper-grapheme splits letters');
+  assert.ok(f3Direct.glyphStats.nonOneOpacity > 0 && f3Direct.glyphStats.blurred > 0);
+
+  const conditionalHook = v2Project({
+    templateId: 'whisper',
+    cues: [
+      makeCue('Non hook uses rise', 0, { hook: false, step: 0.15 }),
+      makeCue('Hook cue uses grapheme', 1.0, { hook: true, step: 0.15 }),
+      makeCue('Hook null uses rise', 2.0, {
+        hook: true,
+        step: 0.15,
+        styleOverride: { effects: { hookEntrance: null } },
+      }),
+      makeCue('Hook none disables entry', 3.0, {
+        hook: true,
+        step: 0.15,
+        styleOverride: { effects: { hookEntrance: { id: 'none' } } },
+      }),
+    ],
+  });
+  await app.show(conditionalHook, 4);
+  assert.equal((await inspectDom()).glyphStats.whisperLetter, 0);
+  await app.show(conditionalHook, 34);
+  assert.ok((await inspectDom()).glyphStats.whisperLetter > 0);
+  await app.show(conditionalHook, 64);
+  assert.equal((await inspectDom()).entranceId, 'whisper-rise');
+  await app.show(conditionalHook, 94);
+  assert.equal((await inspectDom()).entranceId, 'none');
+
+  // Case 19 (F4): karaoke-wipe emphasisTiming ('always' vs 'active') before/during/after active window + bundled guard
+  const wipeTimingCues = [
+    makeCue('Before emphasized word after', 0, { step: 0.5, emphasisIndex: 1 }),
+  ];
+  const wipeActiveProj = v2Project({
+    templateId: 'classic',
+    width: 1280,
+    height: 720,
+    cues: wipeTimingCues,
+    mutateStyle: (s) => {
+      s.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'active' };
+    },
+  });
+  const wipeAlwaysProj = v2Project({
+    templateId: 'classic',
+    width: 1280,
+    height: 720,
+    cues: wipeTimingCues,
+    mutateStyle: (s) => {
+      s.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+    },
+  });
+  const wipeCormorantAlways = v2Project({
+    templateId: 'classic',
+    width: 1280,
+    height: 720,
+    cues: wipeTimingCues,
+    mutateStyle: (s) => {
+      s.typography.font = 'cormorant';
+      s.typography.fontStyle = 'italic';
+      s.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+    },
+  });
+  await app.show(wipeActiveProj, 3); // t=0.1s < word[1].start=0.5s
+  assert.equal((await inspectDom()).wordStyles[1].computedFontWeight, '400');
+  await app.show(wipeAlwaysProj, 3);
+  assert.equal((await inspectDom()).wordStyles[1].computedFontWeight, '700');
+  await app.show(wipeActiveProj, 18); // t=0.6s (during word[1])
+  assert.equal((await inspectDom()).wordStyles[1].computedFontWeight, '700');
+  await app.show(wipeAlwaysProj, 36); // t=1.2s (after word[1], during word[2])
+  assert.equal((await inspectDom()).wordStyles[1].computedFontWeight, '700');
+  await app.show(wipeCormorantAlways, 3); // Cormorant bundled italic 500 never faux-bolds
+  assert.equal((await inspectDom()).wordStyles[1].computedFontWeight, '500');
+  crossResults.push({ id: 'case-17-f3-grapheme-and-f4-wipe-emphasis', pass: true });
+
   await app.close();
 
   // Now bundle once and run real renderStill verification for:

@@ -6,6 +6,8 @@ export type RenderStrategy = 'native' | 'web-match';
 
 export type FlowParticipation = 'auto' | 'pinned';
 
+export type KaraokeEmphasisTiming = 'always' | 'active';
+
 export type BackgroundDefaults = {
   implicitShade: boolean;
   implicitWhisperAtmosphere: boolean;
@@ -36,7 +38,7 @@ export type WordAnimSlot =
   | { id: 'classic-snap' }
   | { id: 'aurora-smooth' }
   | { id: 'whisper-soft' }
-  | { id: 'karaoke-wipe' };
+  | { id: 'karaoke-wipe'; emphasisTiming: KaraokeEmphasisTiming };
 
 export type ContinuousSlot =
   | { id: 'none' }
@@ -73,6 +75,16 @@ export type ParamBounds = {
   readonly max: number;
 };
 
+export type EnumParamBounds<T extends string = string> = {
+  readonly values: readonly T[];
+};
+
+export type ParamConstraint<T = unknown> = [T] extends [number]
+  ? ParamBounds
+  : [T] extends [string]
+    ? EnumParamBounds<T>
+    : ParamBounds | EnumParamBounds;
+
 export type EffectCompatibility = {
   readonly requiresHook: boolean;
   readonly requiresNoExplicitTiming: boolean;
@@ -89,7 +101,10 @@ export type EffectDefinition<
   readonly scope: TCategory extends 'stage' ? 'project' : 'line';
   readonly strategies: readonly RenderStrategy[];
   readonly defaultParams: Readonly<Omit<TSlot, 'id'>>;
-  readonly paramBounds: Readonly<Record<keyof Omit<TSlot, 'id'>, ParamBounds>>;
+  readonly paramBounds: Readonly<{
+    [K in keyof Omit<TSlot, 'id'>]: ParamConstraint<Omit<TSlot, 'id'>[K]>;
+  }>;
+  readonly defaultNormalizedParams: readonly (keyof Omit<TSlot, 'id'>)[];
   readonly ownedChannels: readonly string[];
   readonly compatibility: EffectCompatibility;
   readonly label: string;
@@ -106,6 +121,8 @@ export declare const EFFECT_CATEGORIES: readonly [
 export declare const RENDER_STRATEGIES: readonly ['native', 'web-match'];
 
 export declare const FLOW_PARTICIPATION_MODES: readonly ['auto', 'pinned'];
+
+export declare const KARAOKE_EMPHASIS_TIMINGS: readonly ['active', 'always'];
 
 export declare const DEFAULT_BACKGROUND_CONFIG: Readonly<BackgroundDefaults>;
 

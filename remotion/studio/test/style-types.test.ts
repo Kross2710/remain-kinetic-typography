@@ -7,6 +7,7 @@ import type {
   ExitSlotOverride,
   StageSlot,
   WordAnimSlot,
+  WordAnimSlotOverride,
 } from '../effect-registry.mjs';
 import type { FontId, FontStyle } from '../font-capabilities.mjs';
 import type { ProjectStyle } from '../style-templates.mjs';
@@ -40,6 +41,19 @@ const badNoneOverride: ExitSlotOverride = { id: 'none', duration: 0.4 };
 
 // @ts-expect-error hold-drift accepts amountEm, never duration.
 const badContinuousOverride: ContinuousSlotOverride = { id: 'hold-drift', duration: 0.5 };
+
+const validWipeSlot: WordAnimSlot = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+const validWipeOverrideIdOnly: WordAnimSlotOverride = { id: 'karaoke-wipe' };
+const validWipeOverrideExplicit: WordAnimSlotOverride = {
+  id: 'karaoke-wipe',
+  emphasisTiming: 'active',
+};
+// @ts-expect-error Complete WordAnimSlot for karaoke-wipe requires emphasisTiming.
+const incompleteWipeSlot: WordAnimSlot = { id: 'karaoke-wipe' };
+// @ts-expect-error Invalid emphasisTiming literal must be rejected.
+const badWipeTiming: WordAnimSlotOverride = { id: 'karaoke-wipe', emphasisTiming: 'never' };
+// @ts-expect-error Foreign duration param on karaoke-wipe must be rejected.
+const badWipeParam: WordAnimSlotOverride = { id: 'karaoke-wipe', duration: 0.5 };
 
 const validOverride: CueStyleOverride = {
   flowParticipation: 'pinned',
@@ -78,3 +92,9 @@ void stageCheck;
 void wordCheck;
 void contCheck;
 void resetCheck;
+void validWipeSlot;
+void validWipeOverrideIdOnly;
+void validWipeOverrideExplicit;
+void incompleteWipeSlot;
+void badWipeTiming;
+void badWipeParam;

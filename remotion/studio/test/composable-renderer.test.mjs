@@ -99,7 +99,7 @@ test('ink-reveal + karaoke-wipe and whisper-grapheme + karaoke-wipe share graphe
   assert.ok(inkState.words[1].glyphs.some((g) => g.opacity < 1 && g.blur > 0));
   assert.equal(inkState.words[0].opacity, 1);
 
-  // Non-hook cue must NOT trigger ink-reveal or whisper-grapheme grapheme splitting.
+  // Non-hook cue must NOT trigger ink-reveal grapheme splitting.
   const nonHookCue = makeCue('Plain line here', 0, { hook: false });
   const nonHookInk = computeComposableLineState({
     cue: nonHookCue,
@@ -374,4 +374,120 @@ test('collectAuroraTrailOutgoing handles mixed trail durations, intervening exit
     }).length,
     0,
   );
+});
+
+test('F3: direct whisper-grapheme animates non-hook cues while whisper hookEntrance stays conditional', () => {
+  const nonHookCue = makeCue('Direct grapheme whisper', 0, { hook: false });
+  const directStyle = cloneTemplateStyle('classic');
+  directStyle.effects.entrance = { id: 'whisper-grapheme', duration: 0.52 };
+  const directState = computeComposableLineState({
+    cue: nonHookCue,
+    resolvedCue: resolveCueStyle(directStyle, nonHookCue),
+    time: 0.15,
+    end: 2.0,
+    fps: 30,
+    scale: 720,
+    height: 1280,
+  });
+  assert.equal(directState.whisperGraphemeActive, true);
+  assert.equal(directState.clipOverflow, 'visible');
+  assert.ok(directState.words[1].glyphs.some((g) => g.opacity < 1 && g.blur > 0));
+
+  // Default whisper template has entrance whisper-rise & hookEntrance whisper-grapheme:
+  // non-hook stays whisper-rise, hook: true + null -> whisper-rise, hook: true + none -> none.
+  const whisperDefault = cloneTemplateStyle('whisper');
+  const plainWhisper = computeComposableLineState({
+    cue: nonHookCue,
+    resolvedCue: resolveCueStyle(whisperDefault, nonHookCue),
+    time: 0.15,
+    end: 2.0,
+    fps: 30,
+    scale: 720,
+    height: 1280,
+  });
+  assert.equal(plainWhisper.whisperGraphemeActive, false);
+  assert.equal(plainWhisper.words[0].glyphs, null);
+
+  const hookNullCue = makeCue('Hook null falls back', 0, {
+    hook: true,
+    styleOverride: { effects: { hookEntrance: null } },
+  });
+  assert.equal(
+    computeComposableLineState({
+      cue: hookNullCue,
+      resolvedCue: resolveCueStyle(whisperDefault, hookNullCue),
+      time: 0.15,
+      end: 2.0,
+      fps: 30,
+      scale: 720,
+      height: 1280,
+    }).whisperGraphemeActive,
+    false,
+  );
+
+  // Ink Reveal remains strictly hook-gated.
+  const directInkStyle = cloneTemplateStyle('classic');
+  directInkStyle.effects.entrance = { id: 'ink-reveal' };
+  const nonHookInkState = computeComposableLineState({
+    cue: nonHookCue,
+    resolvedCue: resolveCueStyle(directInkStyle, nonHookCue),
+    time: 0.15,
+    end: 2.0,
+    fps: 30,
+    scale: 720,
+    height: 1280,
+  });
+  assert.equal(nonHookInkState.inkActive, false);
+});
+
+test('F4: karaoke-wipe emphasisTiming controls before/during/after bold timing and preserves bundled faux-bold guard', () => {
+  // words[0]=0.0, words[1]=0.25 (emphasis: true), words[2]=0.5
+  const cue = makeCue('Before active after', 0);
+
+  for (const templateId of ['classic', 'aurora']) {
+    const activeStyle = cloneTemplateStyle(templateId);
+    activeStyle.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'active' };
+    const alwaysStyle = cloneTemplateStyle(templateId);
+    alwaysStyle.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+
+    const checkTiming = (style, t) =>
+      computeComposableLineState({
+        cue,
+        resolvedCue: resolveCueStyle(style, cue),
+        time: t,
+        end: 2.0,
+        fps: 30,
+        scale: 720,
+        height: 1280,
+      }).words[1].fontWeight;
+
+    // Before emphasized word starts (t=0.10): 'active' is unbolded, 'always' is bold 700.
+    assert.equal(checkTiming(activeStyle, 0.1), undefined);
+    assert.equal(checkTiming(alwaysStyle, 0.1), 700);
+    // During emphasized word window (t=0.35): both bold 700.
+    assert.equal(checkTiming(activeStyle, 0.35), 700);
+    assert.equal(checkTiming(alwaysStyle, 0.35), 700);
+    // After emphasized word passes (t=0.65, while words[2] is active; highlighted stays true):
+    // both retain 700 matching V1 highlighted = i===active || (emphasized && time>=word.start).
+    assert.equal(checkTiming(activeStyle, 0.65), 700);
+    assert.equal(checkTiming(alwaysStyle, 0.65), 700);
+  }
+
+  // Bundled single-weight fonts never receive 700 bold regardless of emphasisTiming or templateId.
+  for (const font of ['cormorant', 'times']) {
+    const bundledStyle = cloneTemplateStyle('aurora');
+    bundledStyle.typography.font = font;
+    bundledStyle.typography.fontStyle = 'italic';
+    bundledStyle.effects.wordAnim = { id: 'karaoke-wipe', emphasisTiming: 'always' };
+    const state = computeComposableLineState({
+      cue,
+      resolvedCue: resolveCueStyle(bundledStyle, cue),
+      time: 0.35,
+      end: 2.0,
+      fps: 30,
+      scale: 720,
+      height: 1280,
+    });
+    assert.equal(state.words[1].fontWeight, undefined);
+  }
 });
