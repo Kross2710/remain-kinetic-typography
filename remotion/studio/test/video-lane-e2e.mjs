@@ -61,7 +61,7 @@ try {
     await page.mouse.move(x+175,y+height+20);
     await page.mouse.up();
     assert.deepEqual(await page.evaluate(()=>window.calls),[['move','a',1]]);
-    assert.equal(await page.getByRole('slider').inputValue(),'30','Reorder does not seek');
+    assert.equal(await page.getByRole('slider',{name:'Vị trí timeline'}).inputValue(),'30','Reorder does not seek');
   }));
   await test('trimming an edge previews downstream ripple and commits source frames once',()=>withPage(async page=>{
     const first=page.locator('[data-video-clip-id="a"]');
@@ -89,11 +89,11 @@ try {
     await page.getByRole('combobox',{name:'Clip video'}).selectOption('b');
     await page.mouse.click(x+240,y+height/2);
     assert.equal(await split.isDisabled(),true);
-    assert.equal(await page.getByRole('slider').inputValue(),'60');
+    assert.equal(await page.getByRole('slider',{name:'Vị trí timeline'}).inputValue(),'60');
   }));
   await test('video shortcuts seek, play, split and delete only in the video timeline',()=>withPage(async page=>{
     const viewport=page.locator('.timeline-viewport');
-    const slider=page.getByRole('slider');
+    const slider=page.getByRole('slider',{name:'Vị trí timeline'});
     await viewport.focus();
     await page.keyboard.press('Delete');
     assert.deepEqual(await page.evaluate(()=>window.calls),[],'An inferred clip must not be deleted');
