@@ -127,8 +127,8 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 2B** | Independent renderer acceptance review (`472e222` -> conditional approval for Phase 3) | **Complete** — [studio-v2-phase-2b-plan.md](./studio-v2-phase-2b-plan.md) |
 | **Phase 2C** | Targeted remediation of Phase 2B findings F1–F5 (`2867847`, `687ac27`, `786b379`) | **Complete** |
 | **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | **Complete** (`d84b7fb`) |
-| **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | Pending — [studio-v2-phase-4-plan.md](./studio-v2-phase-4-plan.md) |
-| **Phase 5** | Left Library dock (Media, Lyrics, Templates/FX, Project + V1 backup export) | Pending |
+| **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | **Complete** (`2ebe188`) — [studio-v2-phase-4-report.md](./studio-v2-phase-4-report.md) · [studio-v2-phase-4-plan.md](./studio-v2-phase-4-plan.md) |
+| **Phase 5** | Left Library dock (Media, Lyrics, Templates/FX, Project + V1 backup export) | Pending — [studio-v2-phase-5-plan.md](./studio-v2-phase-5-plan.md) |
 | **Phase 6** | Center Preview & Contextual Collapsible Composable Inspector | Pending |
 | **Phase 7** | Multi-track Timeline polish, debounced waveform, E2E updates, and final BT.709 1080p master verification | Pending |
 
@@ -330,3 +330,17 @@ Tailwind CSS 4.3.5 via `@tailwindcss/vite` with **Preflight disabled**: `@layer 
 - The Inspector remains the current 5-tab panel; there is no Library dock yet (Phase 5).
 - The 14px root baseline means Tailwind numeric spacing utilities resolve at 14px units (`min-h-9` = 31.5px); arbitrary `px` values intentionally escape this (mobile targets). Phase 4 density work should keep this in mind.
 - V2 runtime remains unactivated; production deployment untouched.
+
+---
+
+## 10. Phase 4 Completion Report (OpenCut-Inspired Resizable Workspace)
+
+Full evidence, inventories, and deliverables: [studio-v2-phase-4-report.md](./studio-v2-phase-4-report.md).
+
+- **Start SHA** `78259fd` → **implementation commit** `2ebe1884064a788541af8d7a30ea1b8805dd7cf3` (`feat(studio): implement resizable OpenCut-inspired workspace`). The plan doc received one authorized architectural correction mid-flight: the Timeline moved out of the center column into a **full-width bottom panel** (`VerticalResizableGroup` → upper row of `Library | Preview | Inspector` → `Timeline`), matching OpenCut's dock topology.
+- **Shell:** at ≥781px the app is a `100dvh` flex column — compact ~52px TopBar over a filling `.workspace`; nested `react-resizable-panels` groups (`#workspace-rows` vertical, `#workspace-cols` horizontal) with panels `#workspace-upper` (62%, 35–78%), `#workspace-timeline` (38%, 22–65%), `#workspace-library` (24%, 17–36%), `#workspace-preview` (48%, 32–70%), `#workspace-inspector` (28%, 20–40%). The Phase 3 primitives (`ResizableGroup`/`ResizableHandle`) are now **activated** in `App.tsx` with zone variables shared by the panel tree and the ≤780px stacked fallback — no duplicated zone content, no editor/session/export logic changes.
+- **Fill sizing:** `calc(100dvh - 466px)` stage constant removed; `.stage` is `flex:1;min-height:0;container-type:size` with `cqh` clamps, so Preview keeps its aspect ratio at any panel geometry. The Timeline panel scrolls internally with sticky `.section-bar`/`.video-edit-controls` chrome; `useWaveform` recompute is coalesced (width-keyed rebind + ~220ms settle) so drags never recompute mid-gesture or leave stale peaks.
+- **Rail & persistence:** Library collapses to a 44px rail (desktop default-expanded ≥1024px, collapsed 781–1023px first-run). UI-only prefs under `remain-studio:layout:v2` (version 1; sizes + collapsed state only) via new pure `layout-prefs.mjs` — debounced writes, safe recovery from corrupt/foreign payloads, "Đặt lại bố cục" reset in the Inspector Project tab. No IndexedDB schema changes; V2 session migration untouched.
+- **Verification:** `npm run studio:check` **385/385** (375 baseline + 10 new `layout-prefs` unit tests) + `tsc` clean; `npm run studio:build` PASS; new `studio:e2e:workspace-shell` suite PASS (geometry/defaults, pointer + keyboard resize with ARIA lockstep, bounds clamping at both ends, rail 44px, persistence/reload/recovery/reset, breakpoint continuity with playback position and cue selection preserved, Player node stability, Space/T guards, 37-screenshot matrix at 1920×1080…320×740). Full e2e matrix PASS (22 suites); `preview-isolation-e2e` verification mode **6/6 fixtures identical vs HEAD-CSS refs** (lyric rendering byte-stable); only `perspective-studio-e2e` fails — the recorded Linux ink-shift baseline (2.19px vs 2px tolerance; same assertion failed at 2.87px on clean baseline `319bb65`, tolerance untouched). Two documented structural test recalibrations (`media-e2e` grid→panel-group, `timeline-e2e` snap-drag px/sec); no behavioral assertion weakened.
+- **Protected-engine diff: zero files** (renderer, resolvers, schema/migration, editor/session, server/export, web-match, `render-entry.tsx`, fonts/`public-player.txt`). V2 runtime remains unactivated; no session migration; production untouched.
+- **Deferred:** Library rail content (Phase 5 — plan written, see [studio-v2-phase-5-plan.md](./studio-v2-phase-5-plan.md)); contextual Inspector (Phase 6); timeline engine polish + waveform internals (Phase 7). Keyboard separator step is the library default (100 layout units, clamp-safe); layout prefs are per-browser and desktop-only.
