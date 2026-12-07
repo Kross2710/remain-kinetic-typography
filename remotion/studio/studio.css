@@ -39,14 +39,31 @@ footer{justify-content:space-between;min-height:43px;gap:12px;color:var(--muted)
 .inspector-tabs{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0}
 .inspector-tabs>[role=tablist]{overflow-x:auto}
 @media(min-width:781px){
-  .workspace{grid-template-columns:minmax(0,1fr) minmax(296px,354px);grid-template-areas:"preview inspector" "timeline inspector"}
-  .workspace>.viewer{grid-area:preview}
-  .workspace>.timeline{grid-area:timeline}
-  .workspace>.inspector{grid-area:inspector;contain:size;min-height:0;max-height:calc(100dvh - 96px)}
+  /* Phase 4 panel shell: the app is a 100dvh flex column so the vertical panel
+     group receives a definite height; zones fill their panels via flex — the old
+     calc(100dvh - 466px) stage constant is gone. */
+  .studio{height:100dvh;display:flex;flex-direction:column}
+  .topbar{min-height:52px;gap:12px}
+  .identity h1{font-size:19px}
+  .mark{width:28px;height:28px;font-size:18px}
+  .workspace{flex:1;min-height:0;margin-top:0}
+  .workspace[data-layout=panels]{display:flex;flex-direction:column;gap:0}
+  .workspace[data-layout=panels] .viewer,.workspace[data-layout=panels] .inspector,.workspace[data-layout=panels] .timeline{flex:1 1 0%;min-height:0;margin-top:0;border:0}
+  .workspace[data-layout=panels] .library{flex:1 1 0%;min-height:0}
+  .library{background:var(--panel);display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+  .library-rail{align-items:center;gap:10px;padding-block:10px}
+  .library-rail-label{writing-mode:vertical-rl;font:10px/1.2 var(--mono);letter-spacing:.08em;color:var(--muted)}
+  .library-panel>.section-bar{padding:0 13px}
+  .library-placeholder{padding:12px 13px}
   .inspector-tabs{height:100%}
   .inspector-tabs>[role=tabpanel]{min-height:0;overflow:auto;overscroll-behavior:contain}
-  .stage{flex:none;min-height:0;height:clamp(190px,calc(100dvh - 466px),500px);container-type:size}
+  .stage{flex:1;min-height:0;container-type:size}
   .stage.tall>div{max-width:min(100%,265px,calc(100cqh * 9 / 16))}
   .stage.wide>div{max-width:min(100%,680px,calc(100cqh * 16 / 9))}
+  /* The timeline panel scrolls internally (lanes + clip controls exceed the
+     38% default height), so pin the two chrome rows: clicks on undo/zoom or the
+     clip controls must never scroll the track strip out from under the pointer. */
+  .workspace[data-layout=panels] .timeline>.section-bar{position:sticky;top:0;z-index:6;background:var(--panel)}
+  .workspace[data-layout=panels] .timeline>.video-edit-controls{position:sticky;bottom:0;z-index:6;background:var(--panel);padding-block:6px}
 }
 @media(max-width:780px){.studio{padding:0 12px}.topbar{min-height:70px;gap:8px;flex-wrap:wrap;padding-block:6px}.stage{min-height:305px}.stage.tall>div{max-width:190px}.toolbar label{font-size:0}.toolbar select{font-size:13px}.toolbar{gap:6px;flex-wrap:wrap;min-width:0}.identity div>span{display:none}.identity h1{font-size:20px}.mark{display:none}button,select{min-height:44px}.panel .filebutton{padding-block:10px}footer{align-items:flex-start;flex-direction:column;padding-block:8px}.timeline{--label-w:55px}}

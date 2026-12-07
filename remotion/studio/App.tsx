@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useEffectEvent,useLayoutEffect,useMemo,useReducer,useRef,useState,type FormEvent,type MouseEvent as ReactMouseEvent} from 'react';
+import {useCallback,useEffect,useEffectEvent,useLayoutEffect,useMemo,useReducer,useRef,useState,useSyncExternalStore,type FormEvent,type MouseEvent as ReactMouseEvent} from 'react';
 import {Player,type PlayerRef} from '@remotion/player';
 import {defaultLyricCorners,Scene} from './Scene';
 import {PerspectiveEditor} from './components/PerspectiveEditor';
@@ -14,6 +14,9 @@ import {NativeSelect} from '@/components/ui/native-select';
 import {Progress} from '@/components/ui/progress';
 import {Textarea} from '@/components/ui/textarea';
 import {Tabs,TabsContent,TabsList,TabsTrigger} from '@/components/ui/tabs';
+import {ResizableHandle,ResizablePanel,ResizablePanelGroup} from '@/components/ui/resizable';
+import {PanelLeftCloseIcon,PanelLeftOpenIcon} from 'lucide-react';
+import {useGroupRef,usePanelRef,type Layout,type LayoutChangedMeta} from 'react-resizable-panels';
 import {LyricSyncPanel} from '@/components/LyricSyncPanel';
 import {EffectsPanel} from '@/components/EffectsPanel';
 import {TimelineTracks} from '@/components/TimelineTracks';
@@ -24,6 +27,7 @@ import {canRedo,canUndo,clampView,contentWidth,createEditor,createView,cuesToLrc
 import {buildSessionRecord,forgetJobId,loadSession,openStudioDb,QUOTA_NOTICE,readJobId,rememberJobId,saveSession,storedLengthFrames,type MediaSnapshot,type SessionSnapshot,type StoredMedia} from './session.mjs';
 import {clipSpans,moveClip,muteClip,removeClip,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
 import {formatEta} from './eta.mjs';
+import {DEFAULT_LAYOUT_PREFS,LAYOUT_PREFS_VERSION,LAYOUT_STORAGE_KEY,PANEL_BOUNDS,parseLayoutPrefs,readStoredLayoutPrefs,writeStoredLayoutPrefs,type LayoutPrefs} from './layout-prefs.mjs';
 
 const sample='[00:00.00]Một nhịp thở\n[00:05.00]Rồi chữ bắt đầu chuyển động\n[00:12.00]Mỗi từ theo một nhịp\n[00:22.00]Đến lượt bạn kể chuyện';
 const demoCues=importLyrics(sample,DEMO_SECONDS);
@@ -73,6 +77,20 @@ type RenderJobResponse={id:string;status:string;phase:string;progress:number;ren
 const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
 const ETA_PHASES=new Set(['render','encoding','muxing','upscale']);
 const renderStatus=(job:RenderJob)=>[PHASE_LABEL[job.phase] ?? 'Đang render…',`${Math.round(job.progress*100)}%`,job.totalFrames?`${job.renderedFrames}/${job.totalFrames} khung`:null,ETA_PHASES.has(job.phase)?formatEta(job.etaMs):null].filter(Boolean).join(' · ');
+
+// Phase 4: the resizable panel shell activates at ≥781px; below that the stacked
+// mobile layout renders instead. The two trees are structurally distinct, so a
+// breakpoint crossing remounts the zones (and the Player) — App state above
+// survives, and the playhead is re-seeked right after the swap.
+const DESKTOP_WORKSPACE_QUERY='(min-width: 781px)';
+function subscribeDesktopWorkspace(onStoreChange:()=>void) {
+  const mql=window.matchMedia(DESKTOP_WORKSPACE_QUERY);
+  mql.addEventListener('change',onStoreChange);
+  return ()=>mql.removeEventListener('change',onStoreChange);
+}
+function useDesktopWorkspace() {
+  return useSyncExternalStore(subscribeDesktopWorkspace,()=>window.matchMedia(DESKTOP_WORKSPACE_QUERY).matches,()=>false);
+}
 
 export default function Studio() {
   const player=useRef<PlayerRef>(null);
@@ -135,6 +153,27 @@ export default function Studio() {
   const [timelineWidth,setTimelineWidth]=useState(0);
   const [snapEnabled,setSnapEnabled]=useState(false);
   const timelineFitted=useRef(true);
+  // Last timeline-viewport width seen by the resize observer. Survives the
+  // breakpoint rebind so a remount can detect a width change it must re-apply.
+  const observedTimelineWidth=useRef<number|null>(null);
+  // Phase 4 workspace shell: layout-only state (panel geometry + Library rail).
+  // No project, session, or media data lives here, and the mobile stacked
+  // layout ignores these prefs entirely.
+  const desktopWorkspace=useDesktopWorkspace();
+  const [storedLayout]=useState(()=>readStoredLayoutPrefs(window.localStorage));
+  const layoutPrefsRef=useRef(storedLayout.prefs);
+  // Narrow desktops (781–1023px) prefer the collapsed Library rail on first
+  // run; a stored pref always wins over the viewport heuristic.
+  const [libraryCollapsed,setLibraryCollapsed]=useState(()=>storedLayout.source==='stored'?storedLayout.prefs.libraryCollapsed:!window.matchMedia('(min-width: 1024px)').matches);
+  const libraryCollapsedRef=useRef(libraryCollapsed);
+  const verticalGroupRef=useGroupRef();
+  const horizontalGroupRef=useGroupRef();
+  const libraryPanelRef=usePanelRef();
+  useLayoutEffect(()=>{
+    // Start a stored/narrow-desktop collapsed rail without a flash: collapse
+    // before paint whenever the desktop tree mounts.
+    if (desktopWorkspace&&libraryCollapsed) libraryPanelRef.current?.collapse();
+  },[desktopWorkspace]);
   const videoTrack=editor.videoTrack;
   const videoMode=videoTrack!==undefined;
   const missingSources=useMemo(()=>new Set((videoTrack ?? []).filter(clip=>!Object.prototype.hasOwnProperty.call(sources,clip.mediaId)).map(clip=>clip.mediaId)),[videoTrack,sources]);
@@ -253,14 +292,29 @@ export default function Studio() {
     if (!el) return;
     let width=el.clientWidth;
     setTimelineWidth(width);
+    // A breakpoint switch remounts the timeline in a different tree; the rebind
+    // must not treat the new element's width as a silent baseline, or a fitted
+    // timeline would keep the pre-switch view and a stale strip width.
+    if (observedTimelineWidth.current!==null && observedTimelineWidth.current!==width) resizeTimeline(width);
+    observedTimelineWidth.current=width;
+    // Panel drags fire the observer every frame; coalesce to one geometry pass
+    // per animation frame so continuous resizing stays smooth without ever
+    // leaving stale widths behind at rest.
+    let raf=0;
     const observe=new ResizeObserver(()=>{
       if (el.clientWidth===width) return;
-      width=el.clientWidth;
-      resizeTimeline(width);
+      cancelAnimationFrame(raf);
+      raf=requestAnimationFrame(()=>{
+        const next=el.clientWidth;
+        if (next===width) return;
+        width=next;
+        observedTimelineWidth.current=next;
+        resizeTimeline(next);
+      });
     });
     observe.observe(el);
-    return ()=>observe.disconnect();
-  },[]);
+    return ()=>{cancelAnimationFrame(raf);observe.disconnect();};
+  },[desktopWorkspace]);
   useLayoutEffect(()=>{applyTimelineView();},[duration,sessionApplied]);
   const stripWidth=contentWidth(duration,view);
   useLayoutEffect(()=>{
@@ -292,12 +346,21 @@ export default function Studio() {
       p.removeEventListener('frameupdate',update);p.removeEventListener('seeked',update);
       p.removeEventListener('play',play);p.removeEventListener('pause',pause);p.removeEventListener('ended',pause);
     };
-  },[]);
+    // The breakpoint switch remounts the Player, so the listeners must rebind.
+  },[desktopWorkspace]);
 
   useEffect(()=>{
     const p=player.current;
     if(p&&p.getCurrentFrame()>=length)p.seekTo(length-1);
   },[length]);
+  useEffect(()=>{
+    // Crossing the breakpoint remounts the Player at frame 0; put the retained
+    // playhead back so a layout switch never loses the editing position.
+    const p=player.current;
+    if(!p)return;
+    const target=Math.max(0,Math.min(length-1,frame));
+    if(p.getCurrentFrame()!==target)p.seekTo(target);
+  },[desktopWorkspace]);
   function seek(next:number) {
     const clamped=Math.max(0,Math.min(length-1,Math.round(next)));
     player.current?.seekTo(clamped);
@@ -812,6 +875,75 @@ export default function Studio() {
     setError('');setNotice(mode==='video'?'Project video mới. Thêm clip để bắt đầu.':'Đã bắt đầu lại với project mẫu.');
   }
 
+  const persistLayout=(prefs:LayoutPrefs)=>{
+    layoutPrefsRef.current=prefs;
+    writeStoredLayoutPrefs(window.localStorage,prefs);
+  };
+  // Panel ids carry a workspace- prefix (the bare id "timeline" would collide
+  // with the ruler slider), so layout payloads are remapped onto prefs keys.
+  const verticalPrefsFrom=(source:Layout,fallback:LayoutPrefs['vertical']):LayoutPrefs['vertical']=>({
+    upper:source['workspace-upper'] ?? fallback.upper,
+    timeline:source['workspace-timeline'] ?? fallback.timeline,
+  });
+  const horizontalPrefsFrom=(source:Layout,fallback:LayoutPrefs['horizontal']):LayoutPrefs['horizontal']=>({
+    library:source['workspace-library'] ?? fallback.library,
+    preview:source['workspace-preview'] ?? fallback.preview,
+    inspector:source['workspace-inspector'] ?? fallback.inspector,
+  });
+  // onLayoutChanged fires on pointer release / keyboard / imperative changes —
+  // never per drag frame — so persistence is naturally write-throttled.
+  const saveVerticalLayout=useEffectEvent((layout:Layout,meta:LayoutChangedMeta)=>{
+    if (!meta.isUserInteraction) return;
+    // requestedLayout carries the user's intent before constraint clamping.
+    const source=meta.requestedLayout ?? layout;
+    const {prefs}=parseLayoutPrefs({version:LAYOUT_PREFS_VERSION,libraryCollapsed:libraryCollapsedRef.current,vertical:verticalPrefsFrom(source,layoutPrefsRef.current.vertical),horizontal:layoutPrefsRef.current.horizontal});
+    persistLayout(prefs);
+  });
+  const saveHorizontalLayout=useEffectEvent((layout:Layout,meta:LayoutChangedMeta)=>{
+    if (!meta.isUserInteraction) return;
+    const source=meta.requestedLayout ?? layout;
+    // A collapsed panel reports its collapsedSize (44px ≈ a few percent), not 0,
+    // so trust the panel's own collapsed state; the requested size is a fallback.
+    const collapsed=libraryPanelRef.current?.isCollapsed() ?? (source['workspace-library'] ?? 100)<1;
+    if (collapsed) {
+      // Dragged into (or still inside) the collapsed rail: remember the flag,
+      // but keep the expanded sizes untouched so re-expanding is faithful.
+      if (!libraryCollapsedRef.current) persistLayout({...layoutPrefsRef.current,libraryCollapsed:true});
+      libraryCollapsedRef.current=true;
+      setLibraryCollapsed(true);
+      return;
+    }
+    if (libraryCollapsedRef.current) {
+      // Dragged back out of the rail: sync the flag with the panel's real state.
+      libraryCollapsedRef.current=false;
+      setLibraryCollapsed(false);
+    }
+    const {prefs}=parseLayoutPrefs({version:LAYOUT_PREFS_VERSION,libraryCollapsed:libraryCollapsedRef.current,vertical:layoutPrefsRef.current.vertical,horizontal:horizontalPrefsFrom(source,layoutPrefsRef.current.horizontal)});
+    persistLayout(prefs);
+  });
+  function toggleLibraryRail() {
+    const next=!libraryCollapsedRef.current;
+    libraryCollapsedRef.current=next;
+    setLibraryCollapsed(next);
+    if (next) libraryPanelRef.current?.collapse();
+    else libraryPanelRef.current?.expand();
+    persistLayout({...layoutPrefsRef.current,libraryCollapsed:next});
+  }
+  function resetLayout() {
+    // UI-only reset: drop the stored prefs and restore defaults imperatively,
+    // without remounting the zones (the Player keeps playing).
+    try {window.localStorage.removeItem(LAYOUT_STORAGE_KEY);} catch {}
+    const railCollapsed=!window.matchMedia('(min-width: 1024px)').matches;
+    const prefs:LayoutPrefs={version:LAYOUT_PREFS_VERSION,libraryCollapsed:railCollapsed,vertical:{...DEFAULT_LAYOUT_PREFS.vertical},horizontal:{...DEFAULT_LAYOUT_PREFS.horizontal}};
+    layoutPrefsRef.current=prefs;
+    libraryCollapsedRef.current=railCollapsed;
+    setLibraryCollapsed(railCollapsed);
+    if (railCollapsed) libraryPanelRef.current?.collapse();
+    else libraryPanelRef.current?.expand();
+    verticalGroupRef.current?.setLayout({'workspace-upper':DEFAULT_LAYOUT_PREFS.vertical.upper,'workspace-timeline':DEFAULT_LAYOUT_PREFS.vertical.timeline});
+    horizontalGroupRef.current?.setLayout({'workspace-library':DEFAULT_LAYOUT_PREFS.horizontal.library,'workspace-preview':DEFAULT_LAYOUT_PREFS.horizontal.preview,'workspace-inspector':DEFAULT_LAYOUT_PREFS.horizontal.inspector});
+  }
+
   const tapFromKeyboard = useEffectEvent((e: KeyboardEvent) => {
     if (exportOpen || inspectorTab!=='sync') return;
     const space=e.code==='Space';
@@ -866,7 +998,8 @@ export default function Studio() {
     // Ctrl/⌘ + wheel zooms the timeline around the cursor instead of the page.
     el.addEventListener('wheel', onWheel, {passive: false});
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+    // The breakpoint switch swaps the timeline zone element, so rebind on it.
+  }, [desktopWorkspace]);
 
   useEffect(()=>{
     // Restore before anything can be written, so a reload never overwrites the
@@ -914,6 +1047,113 @@ export default function Studio() {
     return ()=>{window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',onVisibility);};
   },[]);
 
+  // Phase 4 zone composition: the desktop panel tree and the mobile stacked
+  // layout render the exact same zone nodes — only the shell around them differs.
+  const libraryZone=libraryCollapsed ? (
+    <div className="library library-rail">
+      <Button type="button" variant="outline" size="icon-sm" aria-expanded={false} title="Mở rộng thư viện" aria-label="Mở rộng thư viện" onClick={toggleLibraryRail}><PanelLeftOpenIcon className="size-4"/></Button>
+      <span className="library-rail-label" aria-hidden="true">Thư viện</span>
+    </div>
+  ) : (
+    <div className="library library-panel">
+      <div className="section-bar"><h2>Thư viện</h2><Button type="button" variant="outline" size="icon-sm" aria-expanded={true} title="Thu gọn thư viện" aria-label="Thu gọn thư viện" onClick={toggleLibraryRail}><PanelLeftCloseIcon className="size-4"/></Button></div>
+      <div className="library-placeholder"><p className="hint">Media, lời và template hiệu ứng sẽ xuất hiện ở đây.</p></div>
+    </div>
+  );
+  const viewerZone=(
+    <section className="viewer" aria-label="Preview">
+      <div className="section-bar"><h2>Preview</h2><span className="badge">{PRESET_LABELS[effect.preset==='web-match'?'web-match':(visibleCues[liveLine]?.effect ?? effect).preset].split(' · ')[0]}</span></div>
+      <div className={'stage '+(wide?'wide':'tall')} ref={previewStage}>
+        <div ref={stageRef} onPointerMove={moveDirectLyricDrag} onPointerUp={endDirectLyricDrag} onPointerCancel={e=>endDirectLyricDrag(e,true)} onLostPointerCapture={e=>endDirectLyricDrag(e,true)} style={{position:'relative',width:'100%',aspectRatio:`${project.width} / ${project.height}`}}>
+          <Player ref={player} component={Scene} inputProps={inputProps} fps={FPS} durationInFrames={length} compositionWidth={project.width} compositionHeight={project.height} style={{width:'100%',height:'100%'}} controls={false} spaceKeyToPlayOrPause={false} acknowledgeRemotionLicense />
+          {(missingLegacyVideo||spans.some(span=>span.startFrame<=frame&&frame<span.endFrame&&missingSources.has(span.mediaId)))&&<div role="status" style={{position:'absolute',top:8,left:8,background:'var(--control)',padding:'4px 8px'}}>Thiếu media</div>}
+          {perspectiveCue&&perspectiveLine!==null&&effect.preset!=='web-match'&&!playing&&<PerspectiveEditor key={perspectiveLine} focusOnlyMove={inspectorTab!=='effects'} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
+        </div>
+      </div>
+      <div className="transport"><Button type="button" variant="outline" size="icon" onClick={()=>seek(0)} title="Về đầu clip" aria-label="Về đầu clip">⏮</Button><Button type="button" variant="outline" className="play-toggle" onClick={togglePlayback}>{playing?'Tạm dừng':'Phát'}</Button><output>{seconds(time)} <span>/ {seconds(duration)}</span></output></div>
+      {aspectNeedsReview&&effect.preset!=='web-match'&&<p className="hint" role="status">Tỷ lệ khung đã đổi. Kiểm tra lại vị trí chữ phối cảnh.</p>}
+    </section>
+  );
+  const inspectorZone=(
+    <aside className="inspector" aria-label="Nội dung project">
+      <Tabs value={inspectorTab} onValueChange={tab=>{setInspectorTab(tab);if(tab!=='effects')closePerspective();}} activationMode="manual" className="inspector-tabs">
+        <TabsList aria-label="Công cụ chỉnh sửa">
+          <TabsTrigger value="sync">Canh từ</TabsTrigger>
+          <TabsTrigger value="media">Media</TabsTrigger>
+          <TabsTrigger value="lyrics">Lời</TabsTrigger>
+          <TabsTrigger value="effects">Hiệu ứng</TabsTrigger>
+          <TabsTrigger value="project">Project</TabsTrigger>
+        </TabsList>
+        <TabsContent value="sync" className="sync-tab" forceMount>
+        <LyricSyncPanel panelRef={tapPanel} cues={cues} line={line} selectedWord={following?null:selection?.[1] ?? null}
+          liveLine={liveLine} liveWord={liveWord} time={time} playing={playing} following={following}
+          complete={!following && selection===null} canTap={canTap} targetText={targetWord?.text} canReplay={canReplay} onReplay={replayLine} onFollow={()=>setFollowing(true)}
+          onMarkMode={enterMarkMode} onLine={pickLine} onWord={lockWord} onLineStart={editLineStart} onTap={tap}/>
+        </TabsContent>
+        <TabsContent value="media" forceMount>
+        <section className="panel"><div className="section-bar"><h2>Media</h2><span className="subtle">Nhạc 25 MiB · Video 100 MiB</span></div>
+          <label htmlFor="audio-file">Chọn nhạc từ máy</label><Input id="audio-file" type="file" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseMedia('audio',file);}}/>
+          {audio && <div className="flex min-w-0 items-center justify-between gap-2.5"><span className="filename">{audio.file.name}</span><Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('audio')}>Gỡ nhạc</Button></div>}
+          {missingAudio&&<p className="hint">Thiếu nhạc: {expectedMedia.audio} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('audio')}>Bỏ nhạc thiếu</Button></p>}
+          {videoMode?<><label htmlFor="video-clips-file">Thêm clip video</label><Input id="video-clips-file" type="file" multiple disabled={readingClips} accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const files=Array.from(e.currentTarget.files ?? []);e.currentTarget.value='';void chooseClips(files);}}/>
+          <p className="hint">{videoTrack.length} clip · tối đa 100 MiB video mỗi project. Có thể bật tiếng riêng cho từng clip.</p></>:<>
+          <label htmlFor="video-file">Chọn video nền</label><Input id="video-file" type="file" accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseMedia('video',file);}}/>
+          {video && <div className="flex min-w-0 items-center justify-between gap-2.5"><span className="filename">{video.file.name}</span><Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Gỡ video</Button></div>}
+          {missingLegacyVideo&&<p className="hint">Thiếu video: {expectedMedia.video} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Bỏ video thiếu</Button></p>}
+          {video && <p className="hint">{audio?'Nhạc riêng thay âm thanh gốc của video.':'Đang dùng âm thanh gốc của video.'}</p>}</>}
+        </section>
+        </TabsContent>
+        <TabsContent value="lyrics" forceMount>
+        <section className="panel"><div className="section-bar"><h2>Lời</h2><label className="filebutton">Nhập .LRC<input type="file" accept=".lrc,text/plain" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseLrc(file);}}/></label></div>
+          <form onSubmit={applyLyrics}><label htmlFor="lyrics">Dán lời, mỗi câu một dòng, hoặc dán LRC</label><Textarea id="lyrics" className="field-sizing-fixed" rows={5} maxLength={16000} value={draft} onChange={e=>setDraft(e.target.value)}/><Button type="submit" variant="outline">Áp dụng lời</Button></form>
+        </section>
+        </TabsContent>
+        <TabsContent value="effects" forceMount>
+        {cue&&effect.preset!=='web-match'&&<section className="panel" aria-label="Phối cảnh dòng chữ">
+          <div className="section-bar"><h2>Phối cảnh</h2><span className="subtle">Dòng {line+1}</span></div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" onClick={()=>perspectiveLine===line?closePerspective():openPerspective(line)}>{perspectiveLine===line?'Xong căn chữ':'Căn phối cảnh dòng'}</Button>
+            {cue.perspective&&<Button type="button" variant="outline" onClick={()=>{setPerspectiveDraft(null);updatePerspective(line);}}>Đặt lại phối cảnh</Button>}
+            {videoTrack&&videoTrack.length>0&&<Button type="button" variant="outline" onClick={()=>toggleAttachment(line)}>{cue.attachment?'Đưa về lời theo nhạc':'Gắn vào clip'}</Button>}
+          </div>
+          {cue.attachment&&<span className="hint">{firstSceneFrame(cue)?'Dòng này bám cảnh.':'Dòng này đang nằm ngoài đoạn clip giữ lại.'}</span>}
+        </section>}
+        <EffectsPanel effect={effect} lineLabel={cue?`Dòng ${line+1}: ${cue.text}`:undefined} lineEffect={cue?.effect} lineMotion={cue?.motion} onMotion={editMotion}
+          onChange={editEffect} onResetLine={resetLineEffect} hook={cue?.hook} onToggleHook={toggleHook} emphasisWord={emphasisWord?.text} emphasized={emphasisWord?.emphasis===true} onEmphasis={toggleEmphasis}
+          sections={sections} showSections={showSections} onShowSections={setShowSections} time={time} onAddSection={addSection}
+          onRemoveSection={start=>setSections(previous=>previous.filter(s=>s.start!==start))} onSeekSection={start=>seek(start*FPS)}/>
+        </TabsContent>
+        <TabsContent value="project" forceMount>
+        <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
+          <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={saveProject}>Lưu project</Button><label className="filebutton">Nạp project<input id="project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void loadProject(file);}}/></label><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
+          <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất, zoom cùng nhạc và video trong trình duyệt. Reload trang không mất project.</p>
+          <p className="hint">File .json để dành hoặc chuyển máy; nó không chứa nhạc và video.</p>
+          {sessionQuota && <p className="error" role="status">{QUOTA_NOTICE}</p>}
+        </section>
+        </TabsContent>
+      </Tabs>
+    </aside>
+  );
+  const timelineZone=(
+    <section className="timeline" ref={timelineSection} aria-label="Timeline">
+      <div className="section-bar"><h2>Timeline</h2><div className="flex flex-wrap items-center gap-1.5">
+        <Button type="button" variant="outline" size="sm" disabled={!canUndo(editor)} onClick={undo} title="Hoàn tác (Ctrl+Z)">Hoàn tác</Button>
+        <Button type="button" variant="outline" size="sm" disabled={!canRedo(editor)} onClick={redo} title="Làm lại (Ctrl+Shift+Z)">Làm lại</Button>
+        <Button type="button" variant="outline" size="sm" disabled={following || !cue || cues.length>=1000} onClick={splitSelectedCue} title="Chọn dòng, đặt playhead trước từ rồi tách">Tách tại từ kế tiếp</Button>
+        <label className="timeline-snap"><input type="checkbox" checked={snapEnabled} onChange={e=>setSnapEnabled(e.target.checked)}/>Bắt dính mốc</label>
+        <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1/1.4)} aria-label="Thu nhỏ timeline" title="Thu nhỏ (-)">−</Button>
+        <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1.4)} aria-label="Phóng to timeline" title="Phóng to (+)">+</Button>
+        <Button type="button" variant="outline" size="sm" onClick={()=>fitTimeline()} title="Vừa khung (F)">Vừa khung</Button>
+        <span className="subtle">{seconds(time)} / {seconds(duration)} · {FPS} fps</span></div></div>
+      {effect.preset!=='web-match'&&backgroundEffects===undefined&&<div className="flex items-center gap-2"><span className="hint">Project này đang giữ nền tự động cũ. Thêm hiệu ứng lên timeline để chỉnh riêng.</span><Button type="button" variant="outline" size="sm" onClick={()=>commitBackground([])}>Tắt nền tự động</Button></div>}
+      <TimelineTracks backgroundEffectEdits={effect.preset!=='web-match'?{effects:backgroundEffects ?? [],onAdd:addBackground,onUpdate:updateBackground,onDelete:id=>commitBackground((backgroundEffects ?? []).filter(item=>item.id!==id))}:undefined} viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
+        lyricBlockEditing={effect.preset!=='web-match'} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
+        video={video ? {name:video.file.name,seconds:(videoLength ?? 0)/FPS}:missingLegacyVideo&&videoLength?{name:`Thiếu media: ${expectedMedia.video}`,seconds:videoLength/FPS}:null} audio={audio && {name:audio.file.name,seconds:audio.seconds,src:audio.src}}
+        videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}
+        onScroll={scrollTimeline} onSeek={seek} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>
+    </section>
+  );
+
   return <div className="studio">
     <header className="topbar">
       <div className="identity"><span className="mark" aria-hidden="true">R</span><div><h1>Remain Studio</h1><span>VIDEO CHỮ CHUYỂN ĐỘNG</span></div></div>
@@ -924,14 +1164,18 @@ export default function Studio() {
         setExportOpen(open);
       }}>
         <DialogTrigger asChild>
-          <Button type="button" className="px-3 font-semibold min-[781px]:px-4" disabled={busy || !canExport}>
+          <Button type="button" className="w-36 px-3 font-semibold min-[781px]:px-4" disabled={busy || !canExport}>
             {busy?'Đang render…':'Xuất MP4'}
           </Button>
         </DialogTrigger>
         <DialogContent onCloseAutoFocus={event=>{
-          if (!cancelRenderButton.current) return;
-          event.preventDefault();
-          cancelRenderButton.current.focus();
+          // "Huỷ render" mounts only while a job runs, so hijack focus onto it
+          // exactly then (dialog closed mid-render); when idle, let Radix
+          // restore focus to the export trigger instead of stranding it.
+          if (busy && cancelRenderButton.current) {
+            event.preventDefault();
+            cancelRenderButton.current.focus();
+          }
         }}>
           <div>
             <DialogTitle className="text-lg font-semibold">Thiết lập xuất video</DialogTitle>
@@ -982,101 +1226,39 @@ export default function Studio() {
           </form>
         </DialogContent>
       </Dialog>
-      {busy && !exportOpen && <Button ref={cancelRenderButton} type="button" variant="outline" className="px-3 min-h-[44px] min-[781px]:px-4" onClick={cancelRender}>Huỷ render</Button>}</div>
+      {/* Mounted only while a job runs: the cancel affordance appears and leaves
+          with the job, so idle topbar markup stays stable and E2E can wait for
+          the button to disappear after cancelling. Last topbar child, so its
+          mount never shifts the controls beside it. */}
+      {busy && !exportOpen && <Button ref={cancelRenderButton} type="button" variant="outline" className="px-3 min-[781px]:px-4" onClick={cancelRender}>Huỷ render</Button>}</div>
     </header>
-    {busy && !exportOpen && <div className="render-progress mb-2 ml-auto grid w-full max-w-sm gap-1.5">
-      <Progress aria-label="Tiến độ xuất video" className="border border-border" value={Math.round((renderJob?.progress ?? 0)*100)}/>
-      <span role="status" aria-live="polite" className="font-mono text-xs text-muted-foreground">{renderJob?renderStatus(renderJob):'Đang chuẩn bị render…'}</span>
-    </div>}
-    <main className="workspace">
-      <section className="viewer min-[781px]:self-start" aria-label="Preview">
-        <div className="section-bar"><h2>Preview</h2><span className="badge">{PRESET_LABELS[effect.preset==='web-match'?'web-match':(visibleCues[liveLine]?.effect ?? effect).preset].split(' · ')[0]}</span></div>
-        <div className={'stage '+(wide?'wide':'tall')} ref={previewStage}>
-          <div ref={stageRef} onPointerMove={moveDirectLyricDrag} onPointerUp={endDirectLyricDrag} onPointerCancel={e=>endDirectLyricDrag(e,true)} onLostPointerCapture={e=>endDirectLyricDrag(e,true)} style={{position:'relative',width:'100%',aspectRatio:`${project.width} / ${project.height}`}}>
-            <Player ref={player} component={Scene} inputProps={inputProps} fps={FPS} durationInFrames={length} compositionWidth={project.width} compositionHeight={project.height} style={{width:'100%',height:'100%'}} controls={false} spaceKeyToPlayOrPause={false} acknowledgeRemotionLicense />
-            {(missingLegacyVideo||spans.some(span=>span.startFrame<=frame&&frame<span.endFrame&&missingSources.has(span.mediaId)))&&<div role="status" style={{position:'absolute',top:8,left:8,background:'var(--control)',padding:'4px 8px'}}>Thiếu media</div>}
-            {perspectiveCue&&perspectiveLine!==null&&effect.preset!=='web-match'&&!playing&&<PerspectiveEditor key={perspectiveLine} focusOnlyMove={inspectorTab!=='effects'} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
-          </div>
-        </div>
-        <div className="transport"><Button type="button" variant="outline" size="icon" onClick={()=>seek(0)} title="Về đầu clip" aria-label="Về đầu clip">⏮</Button><Button type="button" variant="outline" className="play-toggle" onClick={togglePlayback}>{playing?'Tạm dừng':'Phát'}</Button><output>{seconds(time)} <span>/ {seconds(duration)}</span></output></div>
-        {aspectNeedsReview&&effect.preset!=='web-match'&&<p className="hint" role="status">Tỷ lệ khung đã đổi. Kiểm tra lại vị trí chữ phối cảnh.</p>}
-      </section>
-      <aside className="inspector" aria-label="Nội dung project">
-        <Tabs value={inspectorTab} onValueChange={tab=>{setInspectorTab(tab);if(tab!=='effects')closePerspective();}} activationMode="manual" className="inspector-tabs">
-          <TabsList aria-label="Công cụ chỉnh sửa">
-            <TabsTrigger value="sync">Canh từ</TabsTrigger>
-            <TabsTrigger value="media">Media</TabsTrigger>
-            <TabsTrigger value="lyrics">Lời</TabsTrigger>
-            <TabsTrigger value="effects">Hiệu ứng</TabsTrigger>
-            <TabsTrigger value="project">Project</TabsTrigger>
-          </TabsList>
-          <TabsContent value="sync" className="sync-tab" forceMount>
-        <LyricSyncPanel panelRef={tapPanel} cues={cues} line={line} selectedWord={following?null:selection?.[1] ?? null}
-          liveLine={liveLine} liveWord={liveWord} time={time} playing={playing} following={following}
-          complete={!following && selection===null} canTap={canTap} targetText={targetWord?.text} canReplay={canReplay} onReplay={replayLine} onFollow={()=>setFollowing(true)}
-          onMarkMode={enterMarkMode} onLine={pickLine} onWord={lockWord} onLineStart={editLineStart} onTap={tap}/>
-          </TabsContent>
-          <TabsContent value="media" forceMount>
-        <section className="panel"><div className="section-bar"><h2>Media</h2><span className="subtle">Nhạc 25 MiB · Video 100 MiB</span></div>
-          <label htmlFor="audio-file">Chọn nhạc từ máy</label><Input id="audio-file" type="file" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseMedia('audio',file);}}/>
-          {audio && <div className="flex min-w-0 items-center justify-between gap-2.5"><span className="filename">{audio.file.name}</span><Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('audio')}>Gỡ nhạc</Button></div>}
-          {missingAudio&&<p className="hint">Thiếu nhạc: {expectedMedia.audio} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('audio')}>Bỏ nhạc thiếu</Button></p>}
-          {videoMode?<><label htmlFor="video-clips-file">Thêm clip video</label><Input id="video-clips-file" type="file" multiple disabled={readingClips} accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const files=Array.from(e.currentTarget.files ?? []);e.currentTarget.value='';void chooseClips(files);}}/>
-          <p className="hint">{videoTrack.length} clip · tối đa 100 MiB video mỗi project. Có thể bật tiếng riêng cho từng clip.</p></>:<>
-          <label htmlFor="video-file">Chọn video nền</label><Input id="video-file" type="file" accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseMedia('video',file);}}/>
-          {video && <div className="flex min-w-0 items-center justify-between gap-2.5"><span className="filename">{video.file.name}</span><Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Gỡ video</Button></div>}
-          {missingLegacyVideo&&<p className="hint">Thiếu video: {expectedMedia.video} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Bỏ video thiếu</Button></p>}
-          {video && <p className="hint">{audio?'Nhạc riêng thay âm thanh gốc của video.':'Đang dùng âm thanh gốc của video.'}</p>}</>}
-        </section>
-          </TabsContent>
-          <TabsContent value="lyrics" forceMount>
-        <section className="panel"><div className="section-bar"><h2>Lời</h2><label className="filebutton">Nhập .LRC<input type="file" accept=".lrc,text/plain" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseLrc(file);}}/></label></div>
-          <form onSubmit={applyLyrics}><label htmlFor="lyrics">Dán lời, mỗi câu một dòng, hoặc dán LRC</label><Textarea id="lyrics" className="field-sizing-fixed" rows={5} maxLength={16000} value={draft} onChange={e=>setDraft(e.target.value)}/><Button type="submit" variant="outline">Áp dụng lời</Button></form>
-        </section>
-          </TabsContent>
-          <TabsContent value="effects" forceMount>
-        {cue&&effect.preset!=='web-match'&&<section className="panel" aria-label="Phối cảnh dòng chữ">
-          <div className="section-bar"><h2>Phối cảnh</h2><span className="subtle">Dòng {line+1}</span></div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" onClick={()=>perspectiveLine===line?closePerspective():openPerspective(line)}>{perspectiveLine===line?'Xong căn chữ':'Căn phối cảnh dòng'}</Button>
-            {cue.perspective&&<Button type="button" variant="outline" onClick={()=>{setPerspectiveDraft(null);updatePerspective(line);}}>Đặt lại phối cảnh</Button>}
-            {videoTrack&&videoTrack.length>0&&<Button type="button" variant="outline" onClick={()=>toggleAttachment(line)}>{cue.attachment?'Đưa về lời theo nhạc':'Gắn vào clip'}</Button>}
-          </div>
-          {cue.attachment&&<span className="hint">{firstSceneFrame(cue)?'Dòng này bám cảnh.':'Dòng này đang nằm ngoài đoạn clip giữ lại.'}</span>}
-        </section>}
-        <EffectsPanel effect={effect} lineLabel={cue?`Dòng ${line+1}: ${cue.text}`:undefined} lineEffect={cue?.effect} lineMotion={cue?.motion} onMotion={editMotion}
-          onChange={editEffect} onResetLine={resetLineEffect} hook={cue?.hook} onToggleHook={toggleHook} emphasisWord={emphasisWord?.text} emphasized={emphasisWord?.emphasis===true} onEmphasis={toggleEmphasis}
-          sections={sections} showSections={showSections} onShowSections={setShowSections} time={time} onAddSection={addSection}
-          onRemoveSection={start=>setSections(previous=>previous.filter(s=>s.start!==start))} onSeekSection={start=>seek(start*FPS)}/>
-          </TabsContent>
-          <TabsContent value="project" forceMount>
-        <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
-          <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={saveProject}>Lưu project</Button><label className="filebutton">Nạp project<input id="project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void loadProject(file);}}/></label><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button></div>
-          <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất, zoom cùng nhạc và video trong trình duyệt. Reload trang không mất project.</p>
-          <p className="hint">File .json để dành hoặc chuyển máy; nó không chứa nhạc và video.</p>
-          {sessionQuota && <p className="error" role="status">{QUOTA_NOTICE}</p>}
-        </section>
-          </TabsContent>
-        </Tabs>
-      </aside>
-      <section className="timeline" ref={timelineSection} aria-label="Timeline">
-      <div className="section-bar"><h2>Timeline</h2><div className="flex flex-wrap items-center gap-1.5">
-        <Button type="button" variant="outline" size="sm" disabled={!canUndo(editor)} onClick={undo} title="Hoàn tác (Ctrl+Z)">Hoàn tác</Button>
-        <Button type="button" variant="outline" size="sm" disabled={!canRedo(editor)} onClick={redo} title="Làm lại (Ctrl+Shift+Z)">Làm lại</Button>
-        <Button type="button" variant="outline" size="sm" disabled={following || !cue || cues.length>=1000} onClick={splitSelectedCue} title="Chọn dòng, đặt playhead trước từ rồi tách">Tách tại từ kế tiếp</Button>
-        <label className="timeline-snap"><input type="checkbox" checked={snapEnabled} onChange={e=>setSnapEnabled(e.target.checked)}/>Bắt dính mốc</label>
-        <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1/1.4)} aria-label="Thu nhỏ timeline" title="Thu nhỏ (-)">−</Button>
-        <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1.4)} aria-label="Phóng to timeline" title="Phóng to (+)">+</Button>
-        <Button type="button" variant="outline" size="sm" onClick={()=>fitTimeline()} title="Vừa khung (F)">Vừa khung</Button>
-        <span className="subtle">{seconds(time)} / {seconds(duration)} · {FPS} fps</span></div></div>
-      {effect.preset!=='web-match'&&backgroundEffects===undefined&&<div className="flex items-center gap-2"><span className="hint">Project này đang giữ nền tự động cũ. Thêm hiệu ứng lên timeline để chỉnh riêng.</span><Button type="button" variant="outline" size="sm" onClick={()=>commitBackground([])}>Tắt nền tự động</Button></div>}
-      <TimelineTracks backgroundEffectEdits={effect.preset!=='web-match'?{effects:backgroundEffects ?? [],onAdd:addBackground,onUpdate:updateBackground,onDelete:id=>commitBackground((backgroundEffects ?? []).filter(item=>item.id!==id))}:undefined} viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
-        lyricBlockEditing={effect.preset!=='web-match'} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
-        video={video ? {name:video.file.name,seconds:(videoLength ?? 0)/FPS}:missingLegacyVideo&&videoLength?{name:`Thiếu media: ${expectedMedia.video}`,seconds:videoLength/FPS}:null} audio={audio && {name:audio.file.name,seconds:audio.seconds,src:audio.src}}
-        videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}
-        onScroll={scrollTimeline} onSeek={seek} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>
-      </section>
+    <main className="workspace" data-layout={desktopWorkspace?'panels':'stacked'}>
+      {desktopWorkspace ? (
+        <ResizablePanelGroup orientation="vertical" id="workspace-rows" groupRef={verticalGroupRef} onLayoutChanged={saveVerticalLayout} className="min-h-0 flex-1">
+          <ResizablePanel id="workspace-upper" defaultSize={`${layoutPrefsRef.current.vertical.upper}%`} minSize={`${PANEL_BOUNDS.upper[0]}%`} maxSize={`${PANEL_BOUNDS.upper[1]}%`} className="flex min-h-0 flex-col">
+            <ResizablePanelGroup orientation="horizontal" id="workspace-cols" groupRef={horizontalGroupRef} onLayoutChanged={saveHorizontalLayout} className="min-h-0 flex-1">
+              <ResizablePanel id="workspace-library" collapsible collapsedSize={44} panelRef={libraryPanelRef} defaultSize={`${layoutPrefsRef.current.horizontal.library}%`} minSize={`${PANEL_BOUNDS.library[0]}%`} maxSize={`${PANEL_BOUNDS.library[1]}%`} className="flex min-h-0 flex-col">
+                {libraryZone}
+              </ResizablePanel>
+              <ResizableHandle id="workspace-sep-library" />
+              <ResizablePanel id="workspace-preview" defaultSize={`${layoutPrefsRef.current.horizontal.preview}%`} minSize={`${PANEL_BOUNDS.preview[0]}%`} maxSize={`${PANEL_BOUNDS.preview[1]}%`} className="flex min-h-0 flex-col">
+                {viewerZone}
+              </ResizablePanel>
+              <ResizableHandle id="workspace-sep-inspector" />
+              <ResizablePanel id="workspace-inspector" defaultSize={`${layoutPrefsRef.current.horizontal.inspector}%`} minSize={`${PANEL_BOUNDS.inspector[0]}%`} maxSize={`${PANEL_BOUNDS.inspector[1]}%`} className="flex min-h-0 flex-col">
+                {inspectorZone}
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          </ResizablePanel>
+          <ResizableHandle id="workspace-sep-rows" />
+          <ResizablePanel id="workspace-timeline" defaultSize={`${layoutPrefsRef.current.vertical.timeline}%`} minSize={`${PANEL_BOUNDS.timeline[0]}%`} maxSize={`${PANEL_BOUNDS.timeline[1]}%`} className="flex min-h-0 flex-col">
+            {timelineZone}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      ) : (
+        <>{viewerZone}{inspectorZone}{timelineZone}</>
+      )}
     </main>
-    <footer><span>Render bằng máy đang chạy Studio · MP4 / H.264</span><div role={error?'alert':'status'} className={error?'error':''}>{error || (busy?'Đang render trên máy. Render vẫn chạy nếu bạn reload trang.':notice)}</div></footer>
+    <footer><span>Render bằng máy đang chạy Studio · MP4 / H.264</span>{busy && !exportOpen && <span className="render-progress flex min-w-0 items-center gap-2 font-mono text-xs text-muted-foreground"><Progress aria-label="Tiến độ xuất video" className="h-1.5 w-24 shrink-0 border border-border" value={Math.round((renderJob?.progress ?? 0)*100)}/><span role="status" aria-live="polite" className="truncate">{renderJob?renderStatus(renderJob):'Đang chuẩn bị render…'}</span></span>}<div role={error?'alert':'status'} className={error?'error':''}>{error || (busy?'Đang render trên máy. Render vẫn chạy nếu bạn reload trang.':notice)}</div></footer>
   </div>;
 }

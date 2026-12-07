@@ -90,9 +90,17 @@ try {
   assert.equal(await snap.isChecked(),false,'snap defaults off');
   await snap.check();
   const snapBox=await cueTwo.boundingBox();
+  // Phase 4: the timeline is now a full-width bottom panel, so pxPerSec at fit
+  // zoom changed with the wider strip (and the 8px snap tolerance shrank in time);
+  // the old hardcoded +29px drag no longer lands near the 6.00s grid. Derive
+  // pxPerSec from two adjacent cue positions (dòng 2 @ 5s, dòng 3 @ 12s) and drag
+  // 1s minus 4px so the raw position sits just off the grid — snap must pull it
+  // back to 6.00s, preserving the original behavioral assertion.
+  const snapThree=await page.getByRole('button',{name:/^Tua đến dòng 3:/}).boundingBox();
+  const pxPerSec=(snapThree.x-snapBox.x)/7;
   await page.mouse.move(snapBox.x+snapBox.width/2,snapBox.y+snapBox.height/2);
   await page.mouse.down();
-  await page.mouse.move(snapBox.x+snapBox.width/2+29,snapBox.y+snapBox.height/2,{steps:4});
+  await page.mouse.move(snapBox.x+snapBox.width/2+pxPerSec-4,snapBox.y+snapBox.height/2,{steps:4});
   await page.mouse.up();
   assert.match(await cueTwo.getAttribute('title'),/6\.00s/,'seconds grid snaps the moved cue');
   await snap.uncheck();

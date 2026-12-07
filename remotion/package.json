@@ -18,6 +18,7 @@
     "studio:e2e:perspective": "node studio/test/perspective-studio-e2e.mjs",
     "studio:e2e:timeline": "node studio/test/timeline-e2e.mjs",
     "studio:e2e:workspace": "node studio/test/workspace-e2e.mjs",
+    "studio:e2e:workspace-shell": "node studio/test/workspace-shell-e2e.mjs",
     "studio:progress": "node studio/test/progress-live.mjs",
     "studio:gpu": "node studio/test/gpu-live.mjs",
     "studio:progress:ui": "node studio/test/progress-ui.mjs",
