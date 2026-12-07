@@ -27,6 +27,7 @@
     "studio:e2e:session:edge": "node studio/test/session-edge-e2e.mjs",
     "studio:e2e:isolation": "node studio/test/preview-isolation-e2e.mjs",
     "studio:e2e:primitives": "node studio/test/primitives-e2e.mjs",
+    "studio:e2e:library": "node studio/test/library-e2e.mjs",
     "studio:dev": "node studio/server.mjs --dev"
   },
   "dependencies": {

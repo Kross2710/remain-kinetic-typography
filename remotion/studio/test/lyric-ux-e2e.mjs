@@ -14,7 +14,8 @@ try {
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const button=name=>page.getByRole('button',{name,exact:true});
-  const tab=name=>page.getByRole('tab',{name,exact:true});
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true});
   const stage=page.locator('.stage > div');
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const lyric=stage.locator('[data-preview-lyric="0"] [data-word-active]').first();

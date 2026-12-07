@@ -38,7 +38,8 @@ try {
   page = await browser.newPage({viewport: {width: 1440, height: 900}, acceptDownloads: true});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  const openTab = name => page.getByRole('tab', {name, exact: true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab', {name, exact: true}).click();
   const slider = page.getByRole('slider', {name: 'Vị trí timeline'});
   const exportButton = page.getByRole('button', {name: 'Xuất MP4', exact: true});
   const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
@@ -76,7 +77,7 @@ try {
   // ---- 2. markers outside the preview survive the session -------------------
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('dai.mp3', {exact: true}).waitFor();
+  await page.locator('.inspector .filename').getByText('dai.mp3', {exact: true}).waitFor();
   assert.equal(await slider.getAttribute('max'), '959', 'the 32s track must set the timeline length');
   await openTab('Hiệu ứng');
   await page.getByText('Hiện thanh Verse/Chorus trong video').click();
@@ -88,7 +89,7 @@ try {
   await page.waitForTimeout(900);
   // Removing the long track shrinks the preview below the marker the user placed.
   await openTab('Media');
-  await page.getByRole('button', {name: 'Gỡ nhạc', exact: true}).click();
+  await page.locator('.inspector').getByRole('button', {name: 'Gỡ nhạc', exact: true}).click();
   assert.equal(await slider.getAttribute('max'), '899', 'the timeline must fall back to the demo length');
   await page.waitForTimeout(900);
   await page.reload();

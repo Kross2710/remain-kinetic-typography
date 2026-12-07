@@ -21,10 +21,11 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);
   await page.getByRole('heading',{name:'Remain Studio'}).waitFor();
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('own-audio.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('own-audio.mp3',{exact:true}).waitFor();
   await openTab('Lời');
   await page.locator('#lyrics').fill('[00:00.00]Một hai ba bốn\n[00:03.00]Chữ chuyển động\n[00:25.00]Hẹn gặp lại');
   await page.getByRole('button',{name:'Áp dụng lời'}).click();
@@ -58,14 +59,14 @@ try {
   execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=330:duration=2','-y',shorter]);
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(shorter);
-  await page.locator('.filename').getByText('short-track.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('short-track.mp3',{exact:true}).waitFor();
   assert.equal(await page.locator('#cue-picker option').count(),3);
   assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(),1);
   await openTab('Canh từ');
   await page.getByRole('button',{name:'hai 0.70s'}).waitFor();
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('own-audio.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('own-audio.mp3',{exact:true}).waitFor();
   assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(),3);
   await openTab('Canh từ');
   await page.getByRole('button',{name:'hai 0.70s'}).waitFor();

@@ -21,7 +21,8 @@ try {
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const btn=name=>page.getByRole('button',{name,exact:true});
-  const tab=name=>page.getByRole('tab',{name,exact:true});
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true});
   await btn('Project video mới').click();
   await page.locator('#video-clips-file').setInputFiles([a,b]);
   await page.waitForFunction(()=>document.querySelector('#timeline')?.max==='44');
@@ -34,7 +35,7 @@ try {
   await page.getByRole('button',{name:/^Tua đến dòng 1: Wall/}).click();
   await tab('Hiệu ứng').click();
   await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('classic');
-  await btn('Gắn vào clip').click();
+  await page.locator('.inspector').getByRole('button',{name:'Gắn vào clip',exact:true}).click();
   // Selecting the timeline block already opens the perspective handles.
   const stage=page.locator('.stage > div');
   const wall=stage.locator('[aria-label="Wall"]');

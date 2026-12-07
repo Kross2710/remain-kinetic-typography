@@ -20,6 +20,7 @@ import {useGroupRef,usePanelRef,type Layout,type LayoutChangedMeta} from 'react-
 import {LyricSyncPanel} from '@/components/LyricSyncPanel';
 import {EffectsPanel} from '@/components/EffectsPanel';
 import {TimelineTracks} from '@/components/TimelineTracks';
+import {LibraryDock,type LibraryCategory} from '@/components/LibraryDock';
 import {validateBackgroundEffects,type BackgroundEffect,type BackgroundEffectKind} from './background-effects.mjs';
 import {splitCue} from './timeline.mjs';
 import {MAX_SECTIONS,PRESETS,PRESET_LABELS,type Effect,type MotionId,type SectionKind,type SongSection} from './effects.mjs';
@@ -114,6 +115,9 @@ export default function Studio() {
   const [showSections,setShowSections]=useState(false);
   const [draft,setDraft]=useState(sample);
   const [inspectorTab,setInspectorTab]=useState('sync');
+  // Library dock category is a transient UI selection (not a layout pref):
+  // layout prefs must stay free of project/media data, so it is not persisted.
+  const [libraryCategory,setLibraryCategory]=useState<LibraryCategory>('media');
   const [{editor,sources},edit]=useReducer(studioEdit,demoCues,(cues):StudioEditState=>({editor:createEditor(cues),sources:{}}));
   const cues=editor.cues;
   const backgroundEffects=editor.backgroundEffects;
@@ -1049,16 +1053,63 @@ export default function Studio() {
 
   // Phase 4 zone composition: the desktop panel tree and the mobile stacked
   // layout render the exact same zone nodes — only the shell around them differs.
-  const libraryZone=libraryCollapsed ? (
+  // Phase 5: the expanded zone is the real Library dock. The rail only applies to
+  // the desktop panel tree; on mobile the dock renders as a stacked block (the
+  // collapsed-by-default rail preference must not hide it from phone users).
+  const libraryZone=libraryCollapsed&&desktopWorkspace ? (
     <div className="library library-rail">
       <Button type="button" variant="outline" size="icon-sm" aria-expanded={false} title="Mở rộng thư viện" aria-label="Mở rộng thư viện" onClick={toggleLibraryRail}><PanelLeftOpenIcon className="size-4"/></Button>
       <span className="library-rail-label" aria-hidden="true">Thư viện</span>
     </div>
   ) : (
-    <div className="library library-panel">
-      <div className="section-bar"><h2>Thư viện</h2><Button type="button" variant="outline" size="icon-sm" aria-expanded={true} title="Thu gọn thư viện" aria-label="Thu gọn thư viện" onClick={toggleLibraryRail}><PanelLeftCloseIcon className="size-4"/></Button></div>
-      <div className="library-placeholder"><p className="hint">Media, lời và template hiệu ứng sẽ xuất hiện ở đây.</p></div>
-    </div>
+    <LibraryDock
+      category={libraryCategory}
+      onCategoryChange={setLibraryCategory}
+      onCollapse={desktopWorkspace?toggleLibraryRail:undefined}
+      audio={audio&&{name:audio.file.name,seconds:audio.seconds}}
+      video={video?{name:video.file.name,seconds:video.seconds}:null}
+      expectedAudio={expectedMedia.audio}
+      expectedVideo={expectedMedia.video}
+      videoMode={videoMode}
+      clips={videoTrack?.map(clip=>({id:clip.id,name:clip.name,seconds:clip.sourceFrames/FPS,muted:clip.muted,missing:missingSources.has(clip.mediaId)}))??[]}
+      readingClips={readingClips}
+      missingAudio={missingAudio}
+      missingLegacyVideo={missingLegacyVideo}
+      onChooseMedia={(kind,file)=>void chooseMedia(kind,file)}
+      onChooseClips={(files,relinkId)=>void chooseClips(files,relinkId)}
+      onRemoveMedia={removeMedia}
+      onRemoveClip={id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id))}
+      attachmentLabel={cue&&videoTrack&&videoTrack.length>0&&effect.preset!=='web-match'?(cue.attachment?'Đưa về lời theo nhạc':'Gắn vào clip'):null}
+      onToggleAttachment={()=>toggleAttachment(line)}
+      cues={cues}
+      selectedLine={!following&&selection?selection[0]:null}
+      liveLine={liveLine}
+      draft={draft}
+      onDraftChange={setDraft}
+      onApplyLyrics={applyLyrics}
+      onChooseLrc={file=>void chooseLrc(file)}
+      onPickLine={pickLine}
+      sections={sections}
+      showSections={showSections}
+      onShowSectionsChange={setShowSections}
+      onAddSection={addSection}
+      onRemoveSection={start=>setSections(previous=>previous.filter(item=>item.start!==start))}
+      onSeekSection={start=>seek(start*FPS)}
+      effectPreset={effect.preset}
+      onApplyTemplate={id=>editEffect(PRESETS[id],'project')}
+      backgroundEffects={backgroundEffects??[]}
+      backgroundsActive={effect.preset!=='web-match'}
+      onAddBackground={kind=>addBackground(kind,frame)}
+      onRemoveBackground={id=>commitBackground((backgroundEffects??[]).filter(item=>item.id!==id))}
+      onSeekBackground={startFrame=>seek(startFrame)}
+      savedAt={sessionSavedAt}
+      quota={sessionQuota}
+      desktop={desktopWorkspace}
+      onResetLayout={resetLayout}
+      onRestartSession={()=>restartSession()}
+      onSaveProject={saveProject}
+      onLoadProject={file=>void loadProject(file)}
+    />
   );
   const viewerZone=(
     <section className="viewer" aria-label="Preview">
@@ -1256,7 +1307,7 @@ export default function Studio() {
           </ResizablePanel>
         </ResizablePanelGroup>
       ) : (
-        <>{viewerZone}{inspectorZone}{timelineZone}</>
+        <>{viewerZone}{libraryZone}{inspectorZone}{timelineZone}</>
       )}
     </main>
     <footer><span>Render bằng máy đang chạy Studio · MP4 / H.264</span>{busy && !exportOpen && <span className="render-progress flex min-w-0 items-center gap-2 font-mono text-xs text-muted-foreground"><Progress aria-label="Tiến độ xuất video" className="h-1.5 w-24 shrink-0 border border-border" value={Math.round((renderJob?.progress ?? 0)*100)}/><span role="status" aria-live="polite" className="truncate">{renderJob?renderStatus(renderJob):'Đang chuẩn bị render…'}</span></span>}<div role={error?'alert':'status'} className={error?'error':''}>{error || (busy?'Đang render trên máy. Render vẫn chạy nếu bạn reload trang.':notice)}</div></footer>

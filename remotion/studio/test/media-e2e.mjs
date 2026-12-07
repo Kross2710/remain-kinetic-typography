@@ -21,7 +21,8 @@ try {
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const exportButton=page.getByRole('button',{name:'Xuất MP4',exact:true});
   assert.equal(await exportButton.getAttribute('data-slot'),'button');
   assert.equal(await page.locator('#lyrics').getAttribute('data-slot'),'textarea');
@@ -43,11 +44,11 @@ try {
   assert.equal(await exportButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(244, 244, 245)');
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('long-track.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('long-track.mp3',{exact:true}).waitFor();
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   assert.equal(await slider.getAttribute('max'),'959','Audio longer than 30 seconds must set the timeline length');
   await page.locator('#video-file').setInputFiles(video,{timeout:3500});
-  await page.locator('.filename').getByText('background.mp4',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('background.mp4',{exact:true}).waitFor();
   await page.locator('.stage video').waitFor();
   assert.equal(await page.locator('.stage video').evaluate(el=>el.muted),true,'External audio replaces the video soundtrack');
   assert.equal(await slider.getAttribute('max'),'959');
@@ -112,7 +113,7 @@ try {
   await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   if (!process.env.STUDIO_PREVIEW_ONLY) {
     await openTab('Media');
-    await page.getByRole('button',{name:'Gỡ nhạc'}).click();
+    await page.locator('.inspector').getByRole('button',{name:'Gỡ nhạc'}).click();
     assert.equal(await slider.getAttribute('max'),'179');
     assert.equal(await page.locator('.stage video').evaluate(el=>el.muted),false);
     async function save(name) {
@@ -138,8 +139,8 @@ try {
     assert.ok(vol.some(x=>x!==0),'Video soundtrack should be preserved');
 
     await page.locator('#audio-file').setInputFiles(audio);
-    await page.locator('.filename').getByText('long-track.mp3',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'Gỡ video'}).click();
+    await page.locator('.inspector .filename').getByText('long-track.mp3',{exact:true}).waitFor();
+    await page.locator('.inspector').getByRole('button',{name:'Gỡ video'}).click();
     await exportButton.click();
     await exportDialog.getByLabel('Phạm vi xuất').selectOption('all');
     const full=await save('full.mp4');
@@ -156,7 +157,7 @@ try {
   const markButton=sync.getByRole('button',{name:'Đóng dấu từ',exact:true});
   assert.ok((await markButton.boundingBox()).height>=44);
   assert.equal(await page.getByRole('tab',{name:'Canh từ',selected:true}).count(),1);
-  assert.equal(await page.getByRole('tabpanel').count(),1);
+  assert.equal(await page.locator('.inspector-tabs').getByRole('tabpanel').count(),1);
   await page.setViewportSize({width:320,height:740});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   console.log('Video-follow highlighting/seek, locked timing, video loading and 320px responsive layout verified.');

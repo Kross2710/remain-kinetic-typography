@@ -48,7 +48,8 @@ try {
   // The reset control lives in the Inspector's Project tab, which is hidden (and
   // therefore excluded from role queries) unless that tab is active.
   const resetLayout = async () => {
-    await page.getByRole('tab', {name: 'Project', exact: true}).click();
+    // Phase 5: scoped — the Library dock nav has its own 'Project' category tab.
+    await page.locator('.inspector-tabs').getByRole('tab', {name: 'Project', exact: true}).click();
     await page.getByRole('button', {name: 'Đặt lại bố cục', exact: true}).click();
     await page.waitForTimeout(150);
   };

@@ -116,7 +116,7 @@ try {
     };
   });
   await importClip(blue,second);
-  await second.getByRole('tab',{name:'Project',exact:true}).click();
+  await second.locator('.inspector-tabs').getByRole('tab',{name:'Project',exact:true}).click();
   await second.getByText(/Không lưu được media/).waitFor();
   assert.equal(await button('Xuất MP4',second).isEnabled(),true);
   await saved(['red.mp4'],second);

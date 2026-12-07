@@ -63,7 +63,8 @@ try{
   page.on('pageerror',error=>errors.push(`studio: ${error.message}`));
   page.on('requestfailed',req=>{if(!req.failure()?.errorText.includes('ERR_ABORTED'))errors.push(`network: ${req.url()}: ${req.failure()?.errorText}`);});
   await page.goto(studioUrl);
-  const tab=name=>page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await tab('Hiệu ứng');
   const scope=page.getByLabel('Phạm vi hiệu ứng');
   const preset=page.getByLabel('Preset chữ');

@@ -15,7 +15,8 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(process.env.STUDIO_TEST_URL ?? 'http://127.0.0.1:4317');
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await openTab('Hiệu ứng');
   const effects=page.getByRole('region',{name:'Hiệu ứng chữ'});
   const preset=effects.getByLabel('Preset chữ');

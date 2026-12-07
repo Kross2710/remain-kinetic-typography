@@ -80,7 +80,8 @@ await test('legacy JSON preserves intentional media semantics in both preview en
         const evidence={preset,scenario:scenario.name,url:base};
         try {
           await page.goto(base);
-          const tab=name=>page.getByRole('tab',{name,exact:true}).click();
+          // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+          const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
           const slider=page.getByRole('slider',{name:'Vị trí timeline'});
           const project={version:1,width:1280,height:720,durationInFrames:90,cues:[{text:'Keep both',start:0,words:[{text:'Keep',start:0},{text:'both',start:1}]}],effect:PRESETS[preset]};
           const load=async(value,name)=>{
@@ -150,9 +151,9 @@ await test('legacy JSON preserves intentional media semantics in both preview en
           const requiresRelink=!scenario.invalid&&['audio','video'].some(kind=>typeof scenario.media?.[kind]==='string'&&!keep.includes(kind));
           assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),requiresRelink,'Only mismatched names should require relinking before export');
           await tab('Media');
-          for(const kind of ['audio','video'])assert.equal(await page.locator('.filename').filter({hasText:names[kind]}).count(),keep.includes(kind)?1:0);
+          for(const kind of ['audio','video'])assert.equal(await page.locator('.inspector .filename').filter({hasText:names[kind]}).count(),keep.includes(kind)?1:0);
           if(!scenario.invalid)for(const kind of ['audio','video'])if(typeof scenario.media?.[kind]==='string'&&!keep.includes(kind)) {
-            await page.getByText(new RegExp(`Thiếu ${kind==='audio'?'nhạc':'video'}:`)).waitFor();
+            await page.locator('.inspector').getByText(new RegExp(`Thiếu ${kind==='audio'?'nhạc':'video'}:`)).waitFor();
           }
           await tab('Project');
           const downloaded=page.waitForEvent('download');

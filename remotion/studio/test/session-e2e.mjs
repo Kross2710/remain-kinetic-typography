@@ -23,7 +23,8 @@ try {
   const page=await browser.newPage({viewport:{width:1440,height:900},acceptDownloads:true});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  const openTab=name=>page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const exportButton=page.getByRole('button',{name:'Xuất MP4',exact:true});
   const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
@@ -36,9 +37,9 @@ try {
   // A fresh browser must start without media, otherwise this test proves nothing.
   assert.equal(await page.locator('.filename').count(),0,'a fresh Studio must not restore media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('dai.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('dai.mp3',{exact:true}).waitFor();
   await page.locator('#video-file').setInputFiles(video);
-  await page.locator('.filename').getByText('nen.mp4',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('nen.mp4',{exact:true}).waitFor();
   assert.equal(await slider.getAttribute('max'),'959');
 
   await openTab('Lời');
@@ -69,8 +70,8 @@ try {
   await exportButton.waitFor();
 
   await openTab('Media');
-  await page.locator('.filename').getByText('dai.mp3',{exact:true}).waitFor({timeout:10_000});
-  await page.locator('.filename').getByText('nen.mp4',{exact:true}).waitFor({timeout:10_000});
+  await page.locator('.inspector .filename').getByText('dai.mp3',{exact:true}).waitFor({timeout:10_000});
+  await page.locator('.inspector .filename').getByText('nen.mp4',{exact:true}).waitFor({timeout:10_000});
   assert.equal(await page.locator('.stage video').count(),1,'the restored video must play in the preview');
   assert.equal(await slider.getAttribute('max'),'959','the restored media must restore the timeline length');
 
@@ -121,7 +122,7 @@ try {
   // Starting over must clear the browser session, not just the screen.
   await openTab('Project');
   await page.getByRole('button',{name:'Bắt đầu lại',exact:true}).click();
-  await page.locator('.filename').getByText('dai.mp3',{exact:true}).waitFor({state:'detached',timeout:10_000});
+  await page.locator('.inspector .filename').getByText('dai.mp3',{exact:true}).waitFor({state:'detached',timeout:10_000});
   await page.reload();
   await exportButton.waitFor();
   await openTab('Media');

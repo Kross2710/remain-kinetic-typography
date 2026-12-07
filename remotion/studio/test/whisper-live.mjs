@@ -37,7 +37,8 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(base);
-  const tab=name=>page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const stage=page.locator('.stage');
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   await page.addStyleTag({content:'.stage.stage { width:720px !important; max-width:none !important; height:1280px !important; max-height:none !important; margin:0 !important; border:0 !important; border-radius:0 !important; }'});

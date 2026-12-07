@@ -14,9 +14,10 @@ try {
     await page.goto(process.env.STUDIO_TEST_URL ?? 'http://127.0.0.1:4317');
     await page.getByRole('heading',{name:'Remain Studio'}).waitFor();
   };
-  const tab = name => page.getByRole('tab',{name,exact:true});
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true});
   await open();
-  assert.equal(await page.getByRole('tab').count(),5,'Inspector should have exactly five tabs');
+  assert.equal(await page.locator('.inspector-tabs').getByRole('tab').count(),5,'Inspector should have exactly five tabs');
   assert.equal(await tab('Canh từ').getAttribute('aria-selected'),'true');
   await tab('Lời').click();
   const lyrics = page.getByRole('textbox',{name:/Dán lời/});

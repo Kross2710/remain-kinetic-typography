@@ -54,7 +54,7 @@ try {
   assert.equal(await slider.getAttribute('max'),'54');
   await page.getByRole('button',{name:'Hoàn tác',exact:true}).click();
   assert.equal(await slider.getAttribute('max'),'84');
-  await page.getByRole('tab',{name:'Project',exact:true}).click();
+  await page.locator('.inspector-tabs').getByRole('tab',{name:'Project',exact:true}).click();
   const saved=page.waitForEvent('download');
   await page.getByRole('button',{name:'Lưu project',exact:true}).click();
   const jsonPath=await (await saved).path();

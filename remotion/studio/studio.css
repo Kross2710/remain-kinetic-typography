@@ -54,7 +54,6 @@ footer{justify-content:space-between;min-height:43px;gap:12px;color:var(--muted)
   .library-rail{align-items:center;gap:10px;padding-block:10px}
   .library-rail-label{writing-mode:vertical-rl;font:10px/1.2 var(--mono);letter-spacing:.08em;color:var(--muted)}
   .library-panel>.section-bar{padding:0 13px}
-  .library-placeholder{padding:12px 13px}
   .inspector-tabs{height:100%}
   .inspector-tabs>[role=tabpanel]{min-height:0;overflow:auto;overscroll-behavior:contain}
   .stage{flex:1;min-height:0;container-type:size}
