@@ -1,6 +1,6 @@
 # REMAIN Studio V2 — Architecture Status & Phase 0 Baseline Report
 
-> **Branch:** `studio-v2-opencut-ui` · **Baseline SHA:** `fd835e8239f93abf7d3676d7dd0793da0fd42026` (`origin/dev`) · **Last Updated:** 2026-12-06
+> **Branch:** `studio-v2-opencut-ui` · **Baseline SHA:** `fd835e8239f93abf7d3676d7dd0793da0fd42026` (`origin/dev`) · **Last Updated:** 2026-12-07
 
 ---
 
@@ -124,7 +124,8 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 1B.1** | Canonical `version: 2` schema, serialization, one-way V1 migration, server audit | **Complete** |
 | **Phase 1B.2** | Isolated `remain-studio-v2` IndexedDB, crash/quota-safe V1 import, V2 Undo/Redo | **Complete** (`51bb4f2` + Commit 2) — [studio-v2-phase-1b2-plan.md](./studio-v2-phase-1b2-plan.md) |
 | **Phase 2A** | Unified native composable renderer (`ComposableLyricLine`), V1/V2 `Scene` dispatch, V2 `server.mjs` boundary | **Complete** (`503a039`, `f921170`, `3459177`, `5e0adc7`) — [studio-v2-phase-2a-plan.md](./studio-v2-phase-2a-plan.md) |
-| **Phase 2B** | Full V1-vs-V2 equivalence gating, export acceptance, retired-V1 test replacement, legacy renderer retirement | **Pending authorization** — [studio-v2-phase-2b-plan.md](./studio-v2-phase-2b-plan.md) |
+| **Phase 2B** | Independent renderer acceptance review (`472e222` -> conditional approval for Phase 3) | **Complete** — [studio-v2-phase-2b-plan.md](./studio-v2-phase-2b-plan.md) |
+| **Phase 2C** | Targeted remediation of Phase 2B findings F1–F5 (`2867847`, `687ac27`, `786b379`) | **Complete** |
 | **Phase 3** | Dark monochrome tokens (`theme.css`, No-Preflight), `react-resizable-panels`, collapsible primitives | Pending |
 | **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | Pending |
 | **Phase 5** | Left Library dock (Media, Lyrics, Templates/FX, Project + V1 backup export) | Pending |
@@ -206,3 +207,25 @@ Phase 2A implemented the unified native composable renderer, isolated V2 Remotio
   - `export-v2-live.mjs`: **3 / 3** real worker `POST /api/render` V2 MP4 exports passed strict `assertIs1080Master({ strict: true })` (`1920x1080`, `h264`, `yuv420p`, `bt709/bt709/bt709`, audio/silent stream verification, `renderRange` clipping, single-use download `404` cleanup).
   - Baseline V1 regressions (`p1-fades-live`, `mixed-flow-live`, `drift-transition-live`, `segment-fonts-live`, `p2-motion-live`, `session-v2-browser-e2e`, `timeline-e2e`): all **PASS**.
   - Protected files (`master-avc.mjs`, `App.tsx`, `session.mjs`, `project.mjs`, `effects.mjs`, `EffectsPanel.tsx`, `package.json`): **0** modifications.
+
+---
+
+## 8. Phase 2C Completion Report (Targeted Renderer Remediation F1–F5)
+
+Phase 2C resolved all five confirmed findings (`F1`–`F5`) from the independent Phase 2B acceptance review starting from `472e2224827d456a73a6404b213f951ce6841660`, leaving `App.tsx` V1 runtime, `SceneV1`, and all protected export/color/media modules untouched:
+
+- **F1 & F2 — Stage History Participation & Mixed Trail Durations (`2867847`, `Scene.tsx`, `style-resolve.mjs`, `style-resolve.d.mts`, `composable-motion.mjs`, `composable-motion.d.mts`):**
+  - Added `effective.participatesInStageHistory` to `resolveCueStyle` so Flow exclusion remains strictly scoped to `lyric-flow` (`bottom`, `pinned`), while `whisper-stack` supports `layout.position: 'bottom'` and treats explicit `flowParticipation: 'pinned'` and `exit: 'fade-out'` as explicit stage-history opt-outs. Added `alignWhisperPastCue` in `SceneV2` so bottom and mixed-position `WhisperPast` history rows align cleanly above the active cue without clipping, overlap, or perturbing perspective/centered Whisper parity.
+  - Replaced the inline early-`break` outgoing scan in `SceneV2` with `collectAuroraTrailOutgoing` backed by `EFFECT_REGISTRY.exit['aurora-trail'].paramBounds.duration.max` (`2s`), ensuring short per-line `aurora-trail` durations never truncate longer still-active predecessor trails.
+- **F3 & F4 — Generalized `whisper-grapheme` & `karaoke-wipe.emphasisTiming` (`687ac27`, `effect-registry.mjs`, `effect-registry.d.mts`, `composable-motion.mjs`, `migrate-v1-to-v2.mjs`):**
+  - Removed the `requiresHook` restriction on `whisper-grapheme` so selecting `whisper-grapheme` directly in `effects.entrance` animates ordinary non-hook cues cleanly, while keeping Whisper's `hookEntrance` conditional on `cue.hook === true` (`hookEntrance: null` -> fallback to `entrance`; `{ id: 'none' }` -> disabled) and keeping `ink-reveal` hook-gated with `INK_REQUIRES_HOOK`.
+  - Added `emphasisTiming: 'active' | 'always'` (`KARAOKE_EMPHASIS_TIMINGS`) to `karaoke-wipe` (`WordAnimSlot`) with documented V2 default `'active'` and pre-release `defaultNormalizedParams: ['emphasisTiming']` hydration in `validateCompleteSlot` (keeping `validateSlotOverride` sparse so same-ID overrides inherit project `emphasisTiming`). Updated `migrate-v1-to-v2.mjs` (both `buildWordAnimFromV1` and `buildMotionOnlyOverride`) to migrate legacy `aurora+wipe` and `whisper+wipe` to `'always'` and `classic+wipe` to `'active'`, with zero `templateId` rendering reads and full single-weight bundled font faux-bold protection.
+- **F5 — Eligible Missing Media Pre-Flight Quota Estimation (`786b379`, `session-v2.mjs`):**
+  - Extracted shared `isRetryCandidateEligible` across both pre-flight `estimateQuota` filtering (`canRetryMetadata`) and authoritative Phase 4 in-transaction loops, ensuring deleted clips, explicit `null` removals, filename replacements, and existing V2 blobs are excluded from pre-flight quota checks without relaxing any CAS `writeId` or isolation guarantees.
+- **Verification Summary (run after final code edit):**
+  - `npm run studio:check`: `tsc --noEmit` + **374 / 374** Node tests passed (`0` failed, `0` skipped).
+  - `npm run studio:build`: Vite `7.3.8` built `2332` modules in `1.30s`.
+  - `composable-renderer-live.mjs`: **19 / 19** live DOM/rect/pixel assertions passed + **25 / 25** native reference frames `0px` diff (`web-match-portrait` & `web-match-landscape` within known pre-existing WebMatch `<=3` LSB dark aurora dithering).
+  - Independent F1–F5 re-verification (`verify-f1-f5.mjs`): F1 bottom Whisper history (`2` rows above active `alignSelf: end`) & corrupt-font segment gating passed; F2 3-cue mixed Aurora Trail (`1` outgoing at `f=39`) & corrupt-font segment gating passed; F3 direct non-hook `whisper-grapheme` (`21` animated letters) passed; F4 `fd835e8` V1-vs-V2 `extra-aurora-wipe-upcoming-emphasis`, `extra-whisper-wipe-upcoming-emphasis`, and `classic+wipe` matched **`0` differing pixels** (`maxDelta = 0`); F5 Chromium IndexedDB retry saw `seenKeys = ['clip:c1']` and restored `c1` under tight quota while leaving deleted `c2`, `video: null`, and `remain-studio` untouched.
+  - Regression & live export suites: `mixed-flow-live.mjs`, `drift-transition-live.mjs`, `segment-fonts-live.mjs` (**16/16**), `p1-fades-live.mjs`, `session-v2-browser-e2e.mjs`, and `export-v2-live.mjs` (**3/3** strict `1920x1080` BT.709 MP4s) all **PASS**.
+  - Protected files (`fd835e8..HEAD`): `master-avc.mjs`, `App.tsx`, `session.mjs`, `project.mjs`, `effects.mjs`, `EffectsPanel.tsx`, `WebMatch.tsx`, `render-entry.tsx`, `package.json`, `package-lock.json` (**0** changes); `server.mjs` & `web-match.ts` unchanged since `472e222`.
