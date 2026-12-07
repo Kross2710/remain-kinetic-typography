@@ -19,7 +19,7 @@ const server=await createServer({root,configFile:`${root}vite.config.ts`,server:
 await server.listen();
 let browser;
 try {
-  const status=await ensureBrowser();
+  const status=await ensureBrowser({browserExecutable:process.env.REMOTION_BROWSER_EXECUTABLE});
   assert.ok('path' in status,JSON.stringify(status));
   browser=await chromium.launch({executablePath:status.path,args:['--no-sandbox']});
   const base=`http://127.0.0.1:${server.httpServer.address().port}${url}`;
@@ -61,7 +61,7 @@ try {
     await page.mouse.move(x+175,y+height+20);
     await page.mouse.up();
     assert.deepEqual(await page.evaluate(()=>window.calls),[['move','a',1]]);
-    assert.equal(await page.getByRole('slider').inputValue(),'30','Reorder does not seek');
+    assert.equal(await page.getByRole('slider',{name:'Vị trí timeline'}).inputValue(),'30','Reorder does not seek');
   }));
   await test('trimming an edge previews downstream ripple and commits source frames once',()=>withPage(async page=>{
     const first=page.locator('[data-video-clip-id="a"]');
@@ -86,10 +86,35 @@ try {
     assert.deepEqual(await page.evaluate(()=>window.calls),[['split','a',30]]);
     const ruler=page.locator('.timeline-ruler');
     const {x,y,height}=await ruler.boundingBox();
+    await page.getByRole('combobox',{name:'Clip video'}).selectOption('b');
     await page.mouse.click(x+240,y+height/2);
-    await page.locator('[data-video-clip-id="b"]').getByRole('button',{name:'Bravo.mp4',exact:true}).click();
     assert.equal(await split.isDisabled(),true);
-    assert.equal(await page.getByRole('slider').inputValue(),'60');
+    assert.equal(await page.getByRole('slider',{name:'Vị trí timeline'}).inputValue(),'60');
+  }));
+  await test('video shortcuts seek, play, split and delete only in the video timeline',()=>withPage(async page=>{
+    const viewport=page.locator('.timeline-viewport');
+    const slider=page.getByRole('slider',{name:'Vị trí timeline'});
+    await viewport.focus();
+    await page.keyboard.press('Delete');
+    assert.deepEqual(await page.evaluate(()=>window.calls),[],'An inferred clip must not be deleted');
+
+    const first=page.getByRole('button',{name:'Alfa.mp4',exact:true});
+    await first.click({position:{x:80,y:10}});
+    assert.equal(await slider.inputValue(),'20');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await slider.inputValue(),'21');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Control+b');
+    assert.deepEqual(await page.evaluate(()=>window.calls),[['playback'],['split','a',21]]);
+
+    const trimField=page.getByRole('spinbutton',{name:'Khung đầu'});
+    await trimField.focus();
+    await page.keyboard.press('Delete');
+    const right=page.locator('[data-video-clip-id="a-split"] .video-edit-clip-select');
+    await right.click();
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Delete');
+    assert.deepEqual(await page.evaluate(()=>window.calls),[['playback'],['split','a',21],['delete','a-split']]);
   }));
   await test('precise trimming only commits when applying valid source bounds',()=>withPage(async page=>{
     const start=page.getByRole('spinbutton',{name:'Khung đầu'});

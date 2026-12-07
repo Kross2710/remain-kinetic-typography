@@ -22,7 +22,7 @@ import {splitCue} from './timeline.mjs';
 import {MAX_SECTIONS,PRESETS,PRESET_LABELS,type Effect,type MotionId,type SectionKind,type SongSection} from './effects.mjs';
 import {canRedo,canUndo,clampView,contentWidth,createEditor,createView,cuesToLrc,editorReducer,MAX_PROJECT_FILE_BYTES,parseProjectFile,serializeProject,xToTime,zoomView,type EditorAction,type EditorState,type View} from './editor.mjs';
 import {buildSessionRecord,forgetJobId,loadSession,openStudioDb,QUOTA_NOTICE,readJobId,rememberJobId,saveSession,storedLengthFrames,type MediaSnapshot,type SessionSnapshot,type StoredMedia} from './session.mjs';
-import {clipSpans,moveClip,muteClip,removeClip,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
+import {clipSpans,moveClip,muteClip,removeClip,setClipEffects,setClipSpeed,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
 import {formatEta} from './eta.mjs';
 
 const sample='[00:00.00]Một nhịp thở\n[00:05.00]Rồi chữ bắt đầu chuyển động\n[00:12.00]Mỗi từ theo một nhịp\n[00:22.00]Đến lượt bạn kể chuyện';
@@ -1073,8 +1073,8 @@ export default function Studio() {
       <TimelineTracks backgroundEffectEdits={effect.preset!=='web-match'?{effects:backgroundEffects ?? [],onAdd:addBackground,onUpdate:updateBackground,onDelete:id=>commitBackground((backgroundEffects ?? []).filter(item=>item.id!==id))}:undefined} viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
         lyricBlockEditing={effect.preset!=='web-match'} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
         video={video ? {name:video.file.name,seconds:(videoLength ?? 0)/FPS}:missingLegacyVideo&&videoLength?{name:`Thiếu media: ${expectedMedia.video}`,seconds:videoLength/FPS}:null} audio={audio && {name:audio.file.name,seconds:audio.seconds,src:audio.src}}
-        videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}
-        onScroll={scrollTimeline} onSeek={seek} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>
+        videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onSpeed:(id,playbackRate)=>commitTrack(clips=>setClipSpeed(clips,id,playbackRate)),onEffects:(id,effects)=>commitTrack(clips=>setClipEffects(clips,id,effects)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}
+        onScroll={scrollTimeline} onSeek={seek} onTogglePlayback={()=>player.current?.toggle()} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>
       </section>
     </main>
     <footer><span>Render bằng máy đang chạy Studio · MP4 / H.264</span><div role={error?'alert':'status'} className={error?'error':''}>{error || (busy?'Đang render trên máy. Render vẫn chạy nếu bạn reload trang.':notice)}</div></footer>
