@@ -19,6 +19,12 @@ import {PanelLeftCloseIcon,PanelLeftOpenIcon} from 'lucide-react';
 import {useGroupRef,usePanelRef,type Layout,type LayoutChangedMeta} from 'react-resizable-panels';
 import {LyricSyncPanel} from '@/components/LyricSyncPanel';
 import {EffectsPanel} from '@/components/EffectsPanel';
+import {EffectsPanelV2} from '@/components/EffectsPanelV2';
+import {canUndoV2,canRedoV2,createEditorV2,editorReducerV2,toProjectV2,type EditorActionV2,type EditorStateV2,type ProjectStylePatch} from './editor-v2.mjs';
+import {type ProjectV2} from './project-v2.mjs';
+import {cloneTemplateStyle,isTemplateCustomized,TEMPLATE_LABELS,type TemplateId} from './style-templates.mjs';
+import {validateSlotOverride,type EffectCategory} from './effect-registry.mjs';
+import {resolveCueStyle} from './style-resolve.mjs';
 import {TimelineTracks} from '@/components/TimelineTracks';
 import {LibraryDock,type LibraryCategory} from '@/components/LibraryDock';
 import {validateBackgroundEffects,type BackgroundEffect,type BackgroundEffectKind} from './background-effects.mjs';
@@ -40,12 +46,35 @@ type LocalMedia={file:File;src:string;seconds:number;version:string};
 const storeMedia=(media:LocalMedia):StoredMedia=>({name:media.file.name,seconds:media.seconds,blob:media.file,version:media.version});
 const restoreMedia=(entry:StoredMedia):LocalMedia=>({file:new File([entry.blob],entry.name,{type:entry.blob.type}),src:URL.createObjectURL(entry.blob),seconds:entry.seconds,version:entry.version ?? createClipId()});
 type Sources=Record<string,LocalMedia>;
-type StudioEditState={editor:EditorState;sources:Sources};
-type StudioEditAction=(EditorAction & {sources?:Sources}) | {type:'relink';sources:Sources};
+type StudioEditState={editor:EditorState|EditorStateV2;sources:Sources};
+type StudioEditAction=(EditorAction & {sources?:Sources}) | {type:'relink';sources:Sources} | {type:'v2';action:EditorActionV2;sources?:Sources};
+const isEditorV2=(editor:StudioEditState['editor']):editor is EditorStateV2=>'version' in editor && editor.version===2;
+function demoV2(video=false):ProjectV2 {
+  return {version:2,width:720,height:1280,durationInFrames:video?1:DEMO_SECONDS*FPS,
+    cues:video?[]:demoCues,style:cloneTemplateStyle(video?'classic':'whisper'),
+    ...(video?{videoTrack:[],backgroundEffects:[]}: {})};
+}
 function studioEdit(state:StudioEditState,action:StudioEditAction):StudioEditState {
-  const editor=action.type==='relink'?state.editor:editorReducer(state.editor,action);
+  let editor=state.editor;
+  if(action.type!=='relink'){
+    if(isEditorV2(editor)){
+      if(action.type==='v2')editor=editorReducerV2(editor,action.action);
+      else if(action.type==='undo'||action.type==='redo')editor=editorReducerV2(editor,action);
+      else if(action.type==='commit'){
+        const nextCues=action.cues ?? editor.cues;
+        const track=action.videoTrack ?? editor.videoTrack;
+        // The canonical document retains off-preview lyric marks (as V1's
+        // saved project did). With a track the schema keeps the source clock.
+        const minimum=track===undefined?storedLengthFrames({length:1,cues:nextCues}):Math.max(1,videoTrackFrames(track));
+        const durationInFrames=action.videoTrack!==undefined?minimum:Math.max(minimum,editor.durationInFrames);
+        const renderRange=editor.renderRange && editor.renderRange.endFrame>durationInFrames?null:editor.renderRange;
+        const {sources:_,...projectEdit}=action;
+        editor=editorReducerV2(editor,{...projectEdit,durationInFrames,renderRange,clearVideoDurationInFrames:action.videoTrack!==undefined});
+      }
+    }else if(action.type!=='v2')editor=editorReducer(editor,action);
+  }
   if(editor===state.editor&&!action.sources)return state;
-  const sources=action.type==='reset'?(action.sources ?? state.sources):action.sources?{...state.sources,...action.sources}:state.sources;
+  const sources=(action.type==='reset'||action.type==='v2'&&action.action.type==='reset')?(action.sources ?? state.sources):action.sources?{...state.sources,...action.sources}:state.sources;
   const keys=Object.keys(sources);
   if(!keys.length)return {editor,sources};
   const ids=new Set<string>();
@@ -93,7 +122,8 @@ function useDesktopWorkspace() {
   return useSyncExternalStore(subscribeDesktopWorkspace,()=>window.matchMedia(DESKTOP_WORKSPACE_QUERY).matches,()=>false);
 }
 
-export default function Studio() {
+export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: ProjectV2;v2Preview?:boolean} = {}) {
+  const v2Mode=v2Preview;
   const player=useRef<PlayerRef>(null);
   const tapPanel=useRef<HTMLElement>(null);
   const uploadSeq=useRef({audio:0,video:0});
@@ -105,20 +135,48 @@ export default function Studio() {
   const [legacyTiming,setLegacyTiming]=useState<{length:number;videoLength?:number}|null>(null);
   const projectGeneration=useRef(0);
   const [readingClips,setReadingClips]=useState(false);
-  const [wide,setWide]=useState(false);
+  const [legacyWide,setLegacyWide]=useState(false);
   const [perspectiveLine,setPerspectiveLine]=useState<number|null>(null);
   const [perspectiveDraft,setPerspectiveDraft]=useState<PerspectiveCorners|null>(null);
   const stageRef=useRef<HTMLDivElement>(null);
   const directDrag=useRef<{id:number;index:number;x:number;y:number;bounds:DOMRect;original:PerspectiveCorners;next:PerspectiveCorners|null}|null>(null);
   const [effect,setEffect]=useState<Effect>(PRESETS.whisper);
-  const [sections,setSections]=useState<SongSection[]>([]);
-  const [showSections,setShowSections]=useState(false);
-  const [draft,setDraft]=useState(sample);
+  const [legacySections,setLegacySections]=useState<SongSection[]>([]);
+  const [legacyShowSections,setLegacyShowSections]=useState(false);
+  const [draft,setDraft]=useState(()=>previewSeed?cuesToLrc(previewSeed.cues):sample);
   const [inspectorTab,setInspectorTab]=useState('sync');
   // Library dock category is a transient UI selection (not a layout pref):
   // layout prefs must stay free of project/media data, so it is not persisted.
   const [libraryCategory,setLibraryCategory]=useState<LibraryCategory>('media');
-  const [{editor,sources},edit]=useReducer(studioEdit,demoCues,(cues):StudioEditState=>({editor:createEditor(cues),sources:{}}));
+  const [{editor,sources},edit]=useReducer(studioEdit,v2Mode?(previewSeed ?? demoV2()):undefined,(seed):StudioEditState=>({editor:seed?createEditorV2(seed):createEditor(demoCues),sources:{}}));
+  const v2=isEditorV2(editor)?editor:null;
+  const style=v2?.style;
+  const webMatch=style?style.strategy==='web-match':effect.preset==='web-match';
+  const timedBackgroundAvailable=Boolean(v2)||!webMatch;
+  const wide=v2?v2.width===1280:legacyWide;
+  const sections=v2?(v2.sections ?? []):legacySections;
+  const showSections=v2?v2.showSections===true:legacyShowSections;
+  const undoable=isEditorV2(editor)?canUndoV2(editor):canUndo(editor);
+  const redoable=isEditorV2(editor)?canRedoV2(editor):canRedo(editor);
+  function setWide(wide:boolean){
+    if(v2)editV2({type:'commit',width:wide?1280:720,height:wide?720:1280});
+    else setLegacyWide(wide);
+  }
+  function setSections(update:(previous:SongSection[])=>SongSection[]){
+    if(v2)editV2({type:'commit',sections:update(sections)});
+    else setLegacySections(update);
+  }
+  function setShowSections(showSections:boolean){
+    if(v2)editV2({type:'commit',showSections});
+    else setLegacyShowSections(showSections);
+  }
+  function editV2(action:EditorActionV2){
+    if(!v2)return;
+    // Validate at the UI boundary so a rejected gesture reports an error,
+    // rather than throwing during a React render. The reducer still owns history.
+    try {editorReducerV2(v2,action);edit({type:'v2',action});setError('');}
+    catch(error){setError(errText(error));}
+  }
   const cues=editor.cues;
   const backgroundEffects=editor.backgroundEffects;
   const [selection,select]=useState<[number,number]|null>([0,0]);
@@ -164,7 +222,7 @@ export default function Studio() {
   // No project, session, or media data lives here, and the mobile stacked
   // layout ignores these prefs entirely.
   const desktopWorkspace=useDesktopWorkspace();
-  const [storedLayout]=useState(()=>readStoredLayoutPrefs(window.localStorage));
+  const [storedLayout]=useState(()=>readStoredLayoutPrefs(v2Mode?undefined:window.localStorage));
   const layoutPrefsRef=useRef(storedLayout.prefs);
   // Narrow desktops (781–1023px) prefer the collapsed Library rail on first
   // run; a stored pref always wins over the viewport heuristic.
@@ -184,9 +242,15 @@ export default function Studio() {
   const missingAudio=Boolean(expectedMedia.audio&&!audio);
   const missingLegacyVideo=Boolean(!videoMode&&expectedMedia.video&&!video);
   const missingMedia=missingAudio||missingLegacyVideo||missingSources.size>0;
+  // The active media binding is not undoable. When present it limits the
+  // playable window, not the document's intrinsic duration or lyric clock.
   const length=videoMode
-    ? Math.max(1,videoTrackFrames(videoTrack),videoTrack.length?0:audio?timelineLength(audio.seconds,null):0)
+    ? (videoTrack.length ? videoTrackFrames(videoTrack) : audio ? timelineLength(audio.seconds,null) : v2?.durationInFrames ?? 1)
+    : v2&&!audio&&!video ? v2.durationInFrames
     : legacyTimelineLength({audioSeconds:audio?.seconds ?? null,videoSeconds:video?.seconds ?? null,missingMedia,storedLength:legacyTiming?.length ?? null});
+  const selectedRange=v2?.renderRange;
+  const playableRange=selectedRange&&selectedRange.startFrame<length
+    ? {...selectedRange,endFrame:Math.min(length,selectedRange.endFrame)} : undefined;
   const videoLength=video ? timelineLength(null,video.seconds) : missingLegacyVideo ? legacyTiming?.videoLength : undefined;
   const duration=length/FPS;
   const endInput=rangeEnd ?? duration.toFixed(3).replace(/\.?0+$/,'');
@@ -203,11 +267,18 @@ export default function Studio() {
   const spans=useMemo(()=>clipSpans(videoTrack ?? []),[videoTrack]);
   const visibleCues=useMemo(()=>clipCues(cues,duration),[cues,duration]);
   const project=useMemo(()=>({width:wide?1280:720,height:wide?720:1280,durationInFrames:length,cues:visibleCues,videoDurationInFrames:videoMode?undefined:videoLength,videoTrack,backgroundEffects,effect,sections:sections.filter(s=>s.start<duration),showSections}),[wide,length,visibleCues,videoMode,videoLength,videoTrack,backgroundEffects,effect,sections,duration,showSections]);
+  const canonicalProject=useMemo(()=>v2?toProjectV2(v2):null,[v2]);
   const previewProject=useMemo(()=>{
-    const source=videoMode||(effect.preset!=='web-match'&&cues.some(line=>line.timing))?cues:visibleCues;
+    const source=videoMode||(!webMatch&&cues.some(line=>line.timing))?cues:visibleCues;
     const edited=perspectiveDraft&&perspectiveLine!==null?source.map((line,index)=>index===perspectiveLine?{...line,perspective:{corners:perspectiveDraft,aspect:editAspect}}:line):source;
+    if(canonicalProject){
+      // Only the playback view is clipped. The immutable editor retains the
+      // complete lyric clock and the untimed background defaults.
+      const {renderRange:_,...canonical}=canonicalProject;
+      return {...canonical,durationInFrames:length,videoDurationInFrames:videoMode?undefined:videoLength,cues:edited,sections:project.sections};
+    }
     return {...project,cues:edited};
-  },[cues,visibleCues,videoMode,perspectiveDraft,perspectiveLine,editAspect,project,effect.preset]);
+  },[cues,visibleCues,videoMode,perspectiveDraft,perspectiveLine,editAspect,project,webMatch,canonicalProject,length,videoLength]);
   const currentSources=useMemo(()=>Object.fromEntries([...new Set((videoTrack ?? []).map(clip=>clip.mediaId))]
     .filter(id=>Object.prototype.hasOwnProperty.call(sources,id)).map(id=>[id,sources[id]])),[videoTrack,sources]);
   const videoSources=useMemo(()=>Object.fromEntries(Object.entries(currentSources).map(([id,media])=>[id,media.src])),[currentSources]);
@@ -254,9 +325,9 @@ export default function Studio() {
     retire();
     return ()=>window.clearTimeout(timer);
   },[sources,audio,video]);
-  const songCues=useMemo(()=>effect.preset==='web-match'?cues:cues.filter(c=>!c.attachment),[cues,effect.preset]);
+  const songCues=useMemo(()=>webMatch?cues:cues.filter(c=>!c.attachment),[cues,webMatch]);
   const [songLine,legacyWord]=activeAt(songCues,time);
-  const explicitSong=effect.preset!=='web-match'&&songCues.some(c=>c.timing);
+  const explicitSong=!webMatch&&songCues.some(c=>c.timing);
   const activeSong=explicitSong?activeSongCue(cues,frame,FPS):null;
   const liveLine=explicitSong?(activeSong?.index ?? -1):songLine<0?-1:cues.indexOf(songCues[songLine]);
   const liveWord=explicitSong?(activeSong?.cue.words.reduce((last,w,i)=>w.start<=activeSong.time?i:last,-1) ?? -1):legacyWord;
@@ -390,7 +461,7 @@ export default function Studio() {
     mediaState.current[kind]=media;
     if(kind==='audio')setAudio(media);else setVideo(media);
     // Save after React commits so the metadata and files come from the same render.
-    if(save)requestSave();
+    if(save&&!v2Mode)requestSave();
   }
   async function chooseMedia(kind:MediaKind,file:File) {
     const seq=++uploadSeq.current[kind];
@@ -445,7 +516,7 @@ export default function Studio() {
       if(total>MAX_VIDEO_BYTES)throw Error('Tổng video của project tối đa 100 MiB.');
       edit(relinkId?{type:'relink',sources:added}:{type:'commit',cues:state.cues,videoTrack:next,sources:added});
       published=true;
-      requestSave();
+      if(!v2Mode)requestSave();
       setNotice(relinkId?'Đã chọn lại video nguồn.':`Đã thêm ${files.length} clip.`);
     } catch(e){if(generation===projectGeneration.current)setError(errText(e));}
     finally {
@@ -492,7 +563,7 @@ export default function Studio() {
   }
   function openPerspective(i:number, preferredFrame?:number, keepFrame=false) {
     const line=cues[i];
-    if(!line||effect.preset==='web-match')return;
+    if(!line||webMatch)return;
     player.current?.pause();
     setFollowing(false);select([i,0]);
     setPerspectiveDraft(null);setPerspectiveLine(i);
@@ -543,21 +614,21 @@ export default function Studio() {
   function pickTimelineCue(i:number, preferredFrame?:number) {
     const c=cues[i];
     if (!c) return;
-    if(effect.preset!=='web-match'){openPerspective(i,preferredFrame);return;}
+    if(!webMatch){openPerspective(i,preferredFrame);return;}
     const nextWord=c.words.findIndex(w=>!w.confirmed);
     setFollowing(false);
     select([i,Math.max(0,nextWord)]);
     seek(firstSceneFrame(c)?.first ?? Math.ceil(c.start*FPS));
   }
   function karaokeTime(cue:Cue, at:number) {
-    if(effect.preset==='web-match')return at/FPS;
+    if(webMatch)return at/FPS;
     const span=spans.find(span=>span.startFrame<=at&&at<span.endFrame);
     const segment=cue.attachment?.segments.find(part=>part.clipId===span?.id);
     return (at+(span&&segment?attachmentFrameDelta(span,segment):0)-(cue.timing?.offsetFrames ?? 0))/FPS;
   }
   function replayLine() {
     if (!cue || !canReplay) return;
-    const block=effect.preset==='web-match'?undefined:lyricBlocks(cues,videoTrack ?? [],length).find(b=>b.index===line);
+    const block=webMatch?undefined:lyricBlocks(cues,videoTrack ?? [],length).find(b=>b.index===line);
     seek((block?.startFrame ?? cue.start*FPS)-.3*FPS);
     player.current?.play();
     tapPanel.current?.focus({preventScroll:true});
@@ -591,8 +662,8 @@ export default function Studio() {
       setError('');
     } catch(e){setError(errText(e));}
   }
-  function undo(){if(canUndo(editor))edit({type:'undo'});}
-  function redo(){if(canRedo(editor))edit({type:'redo'});}
+  function undo(){if(undoable)edit({type:'undo'});}
+  function redo(){if(redoable)edit({type:'redo'});}
   function splitSelectedCue(){
     if (!cue || following) return;
     const clock=karaokeTime(cue,frame);
@@ -601,22 +672,47 @@ export default function Studio() {
     try {edit({type:'commit',cues:splitCue(cues,line,index)});select([line+1,0]);setError('');}
     catch(e){setError(errText(e));}
   }
+  const legacyCue=v2?undefined:(cue as Cue|undefined);
+  const cueV2=v2?.cues[line];
+  const templateCustomized=style?isTemplateCustomized(style):false;
+  const resolvedCue=style?resolveCueStyle(style,cueV2,{explicitSongTiming:explicitSong,cueHasAttachment:Boolean(cueV2?.attachment),hasVideo:Boolean(video)||spans.some(({startFrame,endFrame,mediaId})=>frame>=startFrame&&frame<endFrame&&!missingSources.has(mediaId))}):undefined;
+  function applyTemplate(id:TemplateId){
+    if(v2)editV2({type:'applyTemplate',templateId:id});
+    else editEffect(PRESETS[id],'project');
+  }
+  function changeSlot(slot:EffectCategory,id:string,scope:'project'|'line',hookEntrance=false){
+    if(!v2||webMatch||scope==='line'&&(!cueV2||slot==='stage'))return;
+    const key=hookEntrance?'hookEntrance':slot;
+    try {
+      if(scope==='line'&&id==='inherit'){
+        editV2({type:'resetCueOverridePath',cueIndex:line,path:['effects',key]});return;
+      }
+      const value=id==='fallback'?null:validateSlotOverride(slot,{id});
+      if(scope==='project'){
+        const patch:ProjectStylePatch=slot==='stage'
+          ?{stage:validateSlotOverride('stage',{id})}
+          :{effects:{[key]:value}};
+        editV2({type:'updateProjectStyle',patch});
+      }else editV2({type:'updateCueStyleOverride',cueIndex:line,patch:{effects:{[key]:value}}});
+    } catch(error){setError(errText(error));}
+  }
   function editEffect(value:Effect,scope:'project'|'line') {
+    if(v2Mode)return;
     if(scope==='project')setEffect({...value,motion:effect.motion});
-    else if(cue && value.preset!=='web-match' && effect.preset!=='web-match')edit({type:'commit',cues:cues.map((c,i)=>i===line?{...c,effect:{...value,motion:undefined}}:c)});
+    else if(cue && value.preset!=='web-match' && !webMatch)edit({type:'commit',cues:cues.map((c,i)=>i===line?{...c,effect:{...value,motion:undefined}}:c)});
   }
   function editMotion(id:MotionId,value:boolean|undefined,scope:'project'|'line') {
-    if(effect.preset==='web-match')return;
+    if(v2Mode||webMatch)return;
     if(scope==='project')setEffect(previous=>({...previous,motion:{...previous.motion,[id]:value===true}}));
     else if(cue && id!=='flow'){
-      const motion={...cue.motion};
+      const motion={...legacyCue?.motion};
       if(value===undefined)delete motion[id];
       else motion[id]=value;
       edit({type:'commit',cues:cues.map((c,i)=>i===line?{...c,motion:Object.keys(motion).length?motion:undefined}:c)});
     }
   }
   function resetLineEffect() {
-    if(!cue?.effect)return;
+    if(!legacyCue?.effect)return;
     edit({type:'commit',cues:cues.map((c,i)=>i===line?{...c,effect:undefined}:c)});
   }
   function toggleHook() {
@@ -674,6 +770,7 @@ export default function Studio() {
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
   const canExport=!exportUnavailable;
   function saveProject() {
+    if(v2Mode)return;
     setError('');setNotice('');
     try {
       const json=serializeProject({project:{...project,durationInFrames:storedLengthFrames({length,cues}),cues,sections},renderRange,media:persistedMedia});
@@ -684,6 +781,7 @@ export default function Studio() {
     } catch(e){setError(errText(e));}
   }
   async function loadProject(file:File) {
+    if(v2Mode)return;
     try {
       if(file.size>MAX_PROJECT_FILE_BYTES) throw Error('File project tối đa 1 MiB.');
       const loaded=parseProjectFile(await file.text());
@@ -705,7 +803,7 @@ export default function Studio() {
       setDraft(cuesToLrc(loaded.cues));
       setWide(loaded.width===1280);
       setEffect(loaded.effect ?? PRESETS.classic);
-      setSections(loaded.sections ?? []);
+      setLegacySections(loaded.sections ?? []);
       setShowSections(loaded.showSections===true);
       if(loaded.renderRange){setRenderMode('range');setRangeStart(String(loaded.renderRange.startFrame/FPS));setRangeEnd(String(loaded.renderRange.endFrame/FPS));}
       else {setRenderMode('all');setRangeStart('0');setRangeEnd(null);}
@@ -750,6 +848,7 @@ export default function Studio() {
     uploadAbort.current?.abort();
   }
   async function exportClip() {
+    if(v2Mode)return;
     if (busy || uploadAbort.current || rangeError || !canExport) return;
     setError('');setExportError('');setNotice('');setBusy(true);
     setRenderJob({phase:'upload',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
@@ -757,7 +856,7 @@ export default function Studio() {
     uploadAbort.current=upload;
     try {
       const data=new FormData();
-      const exportProject=videoMode?{...project,cues,durationInFrames:storedLengthFrames({length,cues})}:effect.preset!=='web-match'&&cues.some(line=>line.timing)?{...project,cues}:project;
+      const exportProject=videoMode?{...project,cues,durationInFrames:storedLengthFrames({length,cues})}:!webMatch&&cues.some(line=>line.timing)?{...project,cues}:project;
       data.set('project',JSON.stringify(validateProject({...exportProject,renderRange})));
       if(audio)data.set('audio',audio.file);
       if(videoTrack) {
@@ -819,7 +918,7 @@ export default function Studio() {
     setDraft(cuesToLrc(loaded.cues));
     setWide(loaded.width===1280);
     setEffect(loaded.effect ?? PRESETS.classic);
-    setSections(loaded.sections ?? []);
+    setLegacySections(loaded.sections ?? []);
     setShowSections(loaded.showSections===true);
     if(loaded.renderRange){setRenderMode('range');setRangeStart(String(loaded.renderRange.startFrame/FPS));setRangeEnd(String(loaded.renderRange.endFrame/FPS));}
     else {setRenderMode('all');setRangeStart('0');setRangeEnd(null);}
@@ -838,7 +937,7 @@ export default function Studio() {
 
   const persistSession=useEffectEvent(async ()=>{
     const db=sessionDb.current;
-    if(!db||!sessionReady||sessionRestoring.current||savingContent.current===sessionContent||supersededContent.current===sessionContent)return;
+    if(v2Mode||!db||!sessionReady||sessionRestoring.current||savingContent.current===sessionContent||supersededContent.current===sessionContent)return;
     const generation=projectGeneration.current;
     const unchanged=lastSave.current.content===sessionContent;
     savingContent.current=sessionContent;
@@ -862,14 +961,16 @@ export default function Studio() {
   });
 
   function restartSession(mode:'demo'|'video'='demo') {
-    if(mode==='video'&&(canUndo(editor)||videoTrack?.length||audio||video||missingMedia)&&!window.confirm('Tạo project video mới và thay phiên hiện tại? Hãy lưu JSON trước nếu muốn giữ bản dựng.'))return;
+    if(mode==='video'&&(undoable||videoTrack?.length||audio||video||missingMedia)&&!window.confirm('Tạo project video mới và thay phiên hiện tại? Hãy lưu JSON trước nếu muốn giữ bản dựng.'))return;
     ++projectGeneration.current;setReadingClips(false);
     setLegacyTiming(null);
     closePerspective();
-    forgetJobId();
+    if(!v2Mode)forgetJobId();
     setSessionSavedAt(null);setSessionQuota(false);
-    edit({type:'reset',cues:mode==='video'?[]:demoCues,videoTrack:mode==='video'?[]:undefined,backgroundEffects:mode==='video'?[]:undefined,sources:{}});
-    setDraft(mode==='video'?'':sample);setWide(false);setEffect(mode==='video'?PRESETS.classic:PRESETS.whisper);setSections([]);setShowSections(false);
+    if(v2Mode)edit({type:'v2',action:{type:'reset',project:demoV2(mode==='video')},sources:{}});
+    else edit({type:'reset',cues:mode==='video'?[]:demoCues,videoTrack:mode==='video'?[]:undefined,backgroundEffects:mode==='video'?[]:undefined,sources:{}});
+    setDraft(mode==='video'?'':sample);
+    if(!v2Mode){setWide(false);setEffect(mode==='video'?PRESETS.classic:PRESETS.whisper);setLegacySections([]);setLegacyShowSections(false);}
     setRenderMode('all');setRangeStart('0');setRangeEnd(null);
     removeMedia('audio');removeMedia('video');
     restoredView.current=null;
@@ -881,7 +982,7 @@ export default function Studio() {
 
   const persistLayout=(prefs:LayoutPrefs)=>{
     layoutPrefsRef.current=prefs;
-    writeStoredLayoutPrefs(window.localStorage,prefs);
+    if(!v2Mode)writeStoredLayoutPrefs(window.localStorage,prefs);
   };
   // Panel ids carry a workspace- prefix (the bare id "timeline" would collide
   // with the ruler slider), so layout payloads are remapped onto prefs keys.
@@ -936,7 +1037,7 @@ export default function Studio() {
   function resetLayout() {
     // UI-only reset: drop the stored prefs and restore defaults imperatively,
     // without remounting the zones (the Player keeps playing).
-    try {window.localStorage.removeItem(LAYOUT_STORAGE_KEY);} catch {}
+    if(!v2Mode)try {window.localStorage.removeItem(LAYOUT_STORAGE_KEY);} catch {}
     const railCollapsed=!window.matchMedia('(min-width: 1024px)').matches;
     const prefs:LayoutPrefs={version:LAYOUT_PREFS_VERSION,libraryCollapsed:railCollapsed,vertical:{...DEFAULT_LAYOUT_PREFS.vertical},horizontal:{...DEFAULT_LAYOUT_PREFS.horizontal}};
     layoutPrefsRef.current=prefs;
@@ -972,8 +1073,8 @@ export default function Studio() {
     const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input:not([type=range]), textarea, select'));
     if (modifier && (key === 'z' || key === 'y')) {
       if (typing) return;
-      if (key === 'y' && !e.shiftKey || key === 'z' && e.shiftKey) { if (canRedo(editor)) { e.preventDefault(); edit({type:'redo'}); } }
-      else if (key === 'z' && canUndo(editor)) { e.preventDefault(); edit({type:'undo'}); }
+      if (key === 'y' && !e.shiftKey || key === 'z' && e.shiftKey) { if (redoable) { e.preventDefault(); edit({type:'redo'}); } }
+      else if (key === 'z' && undoable) { e.preventDefault(); edit({type:'undo'}); }
       return;
     }
     if (modifier || e.altKey || typing) return;
@@ -1006,6 +1107,7 @@ export default function Studio() {
   }, [desktopWorkspace]);
 
   useEffect(()=>{
+    if(v2Mode)return;
     // Restore before anything can be written, so a reload never overwrites the
     // session it has not read yet.
     let cancelled=false;
@@ -1042,6 +1144,7 @@ export default function Studio() {
     return ()=>window.clearTimeout(pendingAutosave.current);
   },[sessionReady,sessionContent,saveNow]);
   useEffect(()=>{
+    if(v2Mode)return;
     // Zoom and scroll are not worth a write per drag, but they should not be lost
     // when the tab is closed or hidden.
     const flush=()=>{window.clearTimeout(pendingAutosave.current);void persistSession();};
@@ -1077,9 +1180,9 @@ export default function Studio() {
       missingLegacyVideo={missingLegacyVideo}
       onChooseMedia={(kind,file)=>void chooseMedia(kind,file)}
       onChooseClips={(files,relinkId)=>void chooseClips(files,relinkId)}
-      onRemoveMedia={removeMedia}
+      onRemoveMedia={kind=>removeMedia(kind)}
       onRemoveClip={id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id))}
-      attachmentLabel={cue&&videoTrack&&videoTrack.length>0&&effect.preset!=='web-match'?(cue.attachment?'Đưa về lời theo nhạc':'Gắn vào clip'):null}
+      attachmentLabel={cue&&videoTrack&&videoTrack.length>0&&!webMatch?(cue.attachment?'Đưa về lời theo nhạc':'Gắn vào clip'):null}
       onToggleAttachment={()=>toggleAttachment(line)}
       cues={cues}
       selectedLine={!following&&selection?selection[0]:null}
@@ -1095,10 +1198,13 @@ export default function Studio() {
       onAddSection={addSection}
       onRemoveSection={start=>setSections(previous=>previous.filter(item=>item.start!==start))}
       onSeekSection={start=>seek(start*FPS)}
-      effectPreset={effect.preset}
-      onApplyTemplate={id=>editEffect(PRESETS[id],'project')}
+      effectPreset={style?style.templateId:effect.preset}
+      templateCustomized={templateCustomized}
+      onApplyTemplate={applyTemplate}
+      typedEffects={style?{enabled:!webMatch,lineAvailable:Boolean(cueV2),apply:changeSlot}:undefined}
+      sessionUnavailable={v2Mode}
       backgroundEffects={backgroundEffects??[]}
-      backgroundsActive={effect.preset!=='web-match'}
+      backgroundsActive={timedBackgroundAvailable}
       onAddBackground={kind=>addBackground(kind,frame)}
       onRemoveBackground={id=>commitBackground((backgroundEffects??[]).filter(item=>item.id!==id))}
       onSeekBackground={startFrame=>seek(startFrame)}
@@ -1113,16 +1219,16 @@ export default function Studio() {
   );
   const viewerZone=(
     <section className="viewer" aria-label="Preview">
-      <div className="section-bar"><h2>Preview</h2><span className="badge">{PRESET_LABELS[effect.preset==='web-match'?'web-match':(visibleCues[liveLine]?.effect ?? effect).preset].split(' · ')[0]}</span></div>
+      <div className="section-bar"><h2>Preview</h2><span className="badge">{style?(style.templateId?TEMPLATE_LABELS[style.templateId].split(' · ')[0]:'Tùy chỉnh'):PRESET_LABELS[webMatch?'web-match':((visibleCues[liveLine] as Cue|undefined)?.effect ?? effect).preset].split(' · ')[0]}</span></div>
       <div className={'stage '+(wide?'wide':'tall')} ref={previewStage}>
         <div ref={stageRef} onPointerMove={moveDirectLyricDrag} onPointerUp={endDirectLyricDrag} onPointerCancel={e=>endDirectLyricDrag(e,true)} onLostPointerCapture={e=>endDirectLyricDrag(e,true)} style={{position:'relative',width:'100%',aspectRatio:`${project.width} / ${project.height}`}}>
           <Player ref={player} component={Scene} inputProps={inputProps} fps={FPS} durationInFrames={length} compositionWidth={project.width} compositionHeight={project.height} style={{width:'100%',height:'100%'}} controls={false} spaceKeyToPlayOrPause={false} acknowledgeRemotionLicense />
           {(missingLegacyVideo||spans.some(span=>span.startFrame<=frame&&frame<span.endFrame&&missingSources.has(span.mediaId)))&&<div role="status" style={{position:'absolute',top:8,left:8,background:'var(--control)',padding:'4px 8px'}}>Thiếu media</div>}
-          {perspectiveCue&&perspectiveLine!==null&&effect.preset!=='web-match'&&!playing&&<PerspectiveEditor key={perspectiveLine} focusOnlyMove={inspectorTab!=='effects'} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
+          {perspectiveCue&&perspectiveLine!==null&&!webMatch&&!playing&&<PerspectiveEditor key={perspectiveLine} focusOnlyMove={inspectorTab!=='effects'} corners={perspectiveCue.perspective?.corners ?? defaultLyricCorners()} onChange={setPerspectiveDraft} onCommit={corners=>updatePerspective(perspectiveLine,corners)}/>}
         </div>
       </div>
       <div className="transport"><Button type="button" variant="outline" size="icon" onClick={()=>seek(0)} title="Về đầu clip" aria-label="Về đầu clip">⏮</Button><Button type="button" variant="outline" className="play-toggle" onClick={togglePlayback}>{playing?'Tạm dừng':'Phát'}</Button><output>{seconds(time)} <span>/ {seconds(duration)}</span></output></div>
-      {aspectNeedsReview&&effect.preset!=='web-match'&&<p className="hint" role="status">Tỷ lệ khung đã đổi. Kiểm tra lại vị trí chữ phối cảnh.</p>}
+      {aspectNeedsReview&&!webMatch&&<p className="hint" role="status">Tỷ lệ khung đã đổi. Kiểm tra lại vị trí chữ phối cảnh.</p>}
     </section>
   );
   const inspectorZone=(
@@ -1160,7 +1266,7 @@ export default function Studio() {
         </section>
         </TabsContent>
         <TabsContent value="effects" forceMount>
-        {cue&&effect.preset!=='web-match'&&<section className="panel" aria-label="Phối cảnh dòng chữ">
+        {cue&&!webMatch&&<section className="panel" aria-label="Phối cảnh dòng chữ">
           <div className="section-bar"><h2>Phối cảnh</h2><span className="subtle">Dòng {line+1}</span></div>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" onClick={()=>perspectiveLine===line?closePerspective():openPerspective(line)}>{perspectiveLine===line?'Xong căn chữ':'Căn phối cảnh dòng'}</Button>
@@ -1169,17 +1275,36 @@ export default function Studio() {
           </div>
           {cue.attachment&&<span className="hint">{firstSceneFrame(cue)?'Dòng này bám cảnh.':'Dòng này đang nằm ngoài đoạn clip giữ lại.'}</span>}
         </section>}
-        <EffectsPanel effect={effect} lineLabel={cue?`Dòng ${line+1}: ${cue.text}`:undefined} lineEffect={cue?.effect} lineMotion={cue?.motion} onMotion={editMotion}
+        {style?<EffectsPanelV2 style={style} resolved={resolvedCue} lineOverride={cueV2?.styleOverride} lineLabel={cueV2?`Dòng ${line+1}: ${cueV2.text}`:undefined}
+          hook={cueV2?.hook} onToggleHook={toggleHook} emphasisWord={emphasisWord?.text} emphasized={emphasisWord?.emphasis===true} onEmphasis={toggleEmphasis}
+          onStyle={(patch,scope)=>scope==='project'?editV2({type:'updateProjectStyle',patch}):editV2({type:'updateCueStyleOverride',cueIndex:line,patch})}
+          onEntranceParams={(value,scope)=>scope==='project'
+            ?editV2({type:'updateProjectStyle',patch:{effects:{entrance:value}}})
+            :editV2({type:'updateCueStyleOverride',cueIndex:line,patch:{effects:{entrance:value}}})}
+          templateCustomized={templateCustomized} onApplyTemplate={applyTemplate} onResetTemplate={()=>editV2({type:'resetProjectToTemplate'})}
+          onStage={id=>changeSlot('stage',id,'project')} onProjectEffect={(slot,id)=>changeSlot(slot,id,'project')} onLineEffect={(slot,id)=>changeSlot(slot,id,'line')}
+          onProjectHookEntrance={id=>changeSlot('entrance',id==='default'?'fallback':id,'project',true)} onLineHookEntrance={id=>changeSlot('entrance',id,'line',true)}
+          onResetLine={()=>editV2({type:'resetCueStyle',cueIndex:line})} sections={sections} showSections={showSections} onShowSections={setShowSections}
+          time={time} onAddSection={addSection} onRemoveSection={start=>setSections(previous=>previous.filter(s=>s.start!==start))} onSeekSection={start=>seek(start*FPS)}/>
+        :<EffectsPanel effect={effect} lineLabel={cue?`Dòng ${line+1}: ${cue.text}`:undefined} lineEffect={legacyCue?.effect} lineMotion={legacyCue?.motion} onMotion={editMotion}
           onChange={editEffect} onResetLine={resetLineEffect} hook={cue?.hook} onToggleHook={toggleHook} emphasisWord={emphasisWord?.text} emphasized={emphasisWord?.emphasis===true} onEmphasis={toggleEmphasis}
           sections={sections} showSections={showSections} onShowSections={setShowSections} time={time} onAddSection={addSection}
-          onRemoveSection={start=>setSections(previous=>previous.filter(s=>s.start!==start))} onSeekSection={start=>seek(start*FPS)}/>
+          onRemoveSection={start=>setSections(previous=>previous.filter(s=>s.start!==start))} onSeekSection={start=>seek(start*FPS)}/>}
         </TabsContent>
         <TabsContent value="project" forceMount>
         <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
+          {v2Mode?<p className="hint">Bản thử V2 chỉ lưu trong bộ nhớ; tải lại sẽ mất chỉnh sửa.</p>:<>
           <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={saveProject}>Lưu project</Button><label className="filebutton">Nạp project<input id="project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void loadProject(file);}}/></label><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
           <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất, zoom cùng nhạc và video trong trình duyệt. Reload trang không mất project.</p>
           <p className="hint">File .json để dành hoặc chuyển máy; nó không chứa nhạc và video.</p>
           {sessionQuota && <p className="error" role="status">{QUOTA_NOTICE}</p>}
+          </>}
+          {v2&&<div className="flex flex-wrap gap-2" aria-label="Phạm vi xuất trong bộ nhớ">
+            <span className="hint">{playableRange?`${seconds(playableRange.startFrame/FPS)} – ${seconds(playableRange.endFrame/FPS)}`:'Toàn bộ timeline'}{selectedRange&&selectedRange.endFrame>length?' · Giới hạn theo media hiện tại':''}</span>
+            <Button type="button" variant="outline" disabled={frame>=(playableRange?.endFrame ?? length)} onClick={()=>editV2({type:'commit',renderRange:{startFrame:frame,endFrame:playableRange?.endFrame ?? length},durationInFrames:Math.max(v2.durationInFrames,length)})}>Lấy mốc đầu</Button>
+            <Button type="button" variant="outline" disabled={frame<(playableRange?.startFrame ?? 0)} onClick={()=>editV2({type:'commit',renderRange:{startFrame:playableRange?.startFrame ?? 0,endFrame:frame+1},durationInFrames:Math.max(v2.durationInFrames,length)})}>Lấy mốc cuối</Button>
+            <Button type="button" variant="outline" disabled={!v2.renderRange} onClick={()=>editV2({type:'commit',renderRange:null})}>Xóa phạm vi</Button>
+          </div>}
         </section>
         </TabsContent>
       </Tabs>
@@ -1188,17 +1313,17 @@ export default function Studio() {
   const timelineZone=(
     <section className="timeline" ref={timelineSection} aria-label="Timeline">
       <div className="section-bar"><h2>Timeline</h2><div className="flex flex-wrap items-center gap-1.5">
-        <Button type="button" variant="outline" size="sm" disabled={!canUndo(editor)} onClick={undo} title="Hoàn tác (Ctrl+Z)">Hoàn tác</Button>
-        <Button type="button" variant="outline" size="sm" disabled={!canRedo(editor)} onClick={redo} title="Làm lại (Ctrl+Shift+Z)">Làm lại</Button>
+        <Button type="button" variant="outline" size="sm" disabled={!undoable} onClick={undo} title="Hoàn tác (Ctrl+Z)">Hoàn tác</Button>
+        <Button type="button" variant="outline" size="sm" disabled={!redoable} onClick={redo} title="Làm lại (Ctrl+Shift+Z)">Làm lại</Button>
         <Button type="button" variant="outline" size="sm" disabled={following || !cue || cues.length>=1000} onClick={splitSelectedCue} title="Chọn dòng, đặt playhead trước từ rồi tách">Tách tại từ kế tiếp</Button>
         <label className="timeline-snap"><input type="checkbox" checked={snapEnabled} onChange={e=>setSnapEnabled(e.target.checked)}/>Bắt dính mốc</label>
         <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1/1.4)} aria-label="Thu nhỏ timeline" title="Thu nhỏ (-)">−</Button>
         <Button type="button" variant="outline" size="sm" onClick={()=>zoomTimeline(1.4)} aria-label="Phóng to timeline" title="Phóng to (+)">+</Button>
         <Button type="button" variant="outline" size="sm" onClick={()=>fitTimeline()} title="Vừa khung (F)">Vừa khung</Button>
         <span className="subtle">{seconds(time)} / {seconds(duration)} · {FPS} fps</span></div></div>
-      {effect.preset!=='web-match'&&backgroundEffects===undefined&&<div className="flex items-center gap-2"><span className="hint">Project này đang giữ nền tự động cũ. Thêm hiệu ứng lên timeline để chỉnh riêng.</span><Button type="button" variant="outline" size="sm" onClick={()=>commitBackground([])}>Tắt nền tự động</Button></div>}
-      <TimelineTracks backgroundEffectEdits={effect.preset!=='web-match'?{effects:backgroundEffects ?? [],onAdd:addBackground,onUpdate:updateBackground,onDelete:id=>commitBackground((backgroundEffects ?? []).filter(item=>item.id!==id))}:undefined} viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
-        lyricBlockEditing={effect.preset!=='web-match'} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
+      {!webMatch&&backgroundEffects===undefined&&<div className="flex items-center gap-2"><span className="hint">Project này đang giữ nền tự động cũ. Thêm hiệu ứng lên timeline để chỉnh riêng.</span><Button type="button" variant="outline" size="sm" onClick={()=>commitBackground([])}>Tắt nền tự động</Button></div>}
+      <TimelineTracks backgroundEffectEdits={timedBackgroundAvailable?{effects:backgroundEffects ?? [],onAdd:addBackground,onUpdate:updateBackground,onDelete:id=>commitBackground((backgroundEffects ?? []).filter(item=>item.id!==id))}:undefined} viewport={timelineViewport} viewportWidth={timelineWidth} view={view} length={length} frame={frame}
+        lyricBlockEditing={!webMatch} cues={visibleCues} allCues={cues} liveLine={liveLine} selectedLine={!following && selection ? line : null} snapEnabled={snapEnabled}
         video={video ? {name:video.file.name,seconds:(videoLength ?? 0)/FPS}:missingLegacyVideo&&videoLength?{name:`Thiếu media: ${expectedMedia.video}`,seconds:videoLength/FPS}:null} audio={audio && {name:audio.file.name,seconds:audio.seconds,src:audio.src}}
         videoEdits={videoTrack?{clips:videoTrack,missing:missingSources,onMove:(id,toIndex)=>commitTrack(clips=>moveClip(clips,id,toIndex)),onTrim:(id,inFrame,outFrame)=>commitTrack(clips=>trimClip(clips,id,inFrame,outFrame)),onSplit:(id,timelineFrame)=>{const newId=createClipId();commitTrack(clips=>splitClip(clips,id,timelineFrame,newId),lines=>splitCueAttachments(lines,id,newId));},onDelete:id=>commitTrack(clips=>removeClip(clips,id),lines=>removeCueAttachments(lines,id)),onMute:(id,muted)=>commitTrack(clips=>muteClip(clips,id,muted)),onRelink:(id,file)=>void chooseClips([file],id)}:undefined}
         onScroll={scrollTimeline} onSeek={seek} onPickCue={pickTimelineCue} onCommit={next=>edit({type:'commit',cues:next})}/>
@@ -1209,7 +1334,7 @@ export default function Studio() {
     <header className="topbar">
       <div className="identity"><span className="mark" aria-hidden="true">R</span><div><h1>Remain Studio</h1><span>VIDEO CHỮ CHUYỂN ĐỘNG</span></div></div>
       <div className="toolbar min-w-0 flex-wrap justify-end"><Button type="button" variant="outline" disabled={busy} onClick={()=>restartSession('video')}>Project video mới</Button><label>Khung hình<select value={wide?'wide':'tall'} onChange={e=>setWide(e.target.value==='wide')}><option value="tall">9:16 · Dọc</option><option value="wide">16:9 · Ngang</option></select></label>
-      <Dialog open={exportOpen} onOpenChange={open=>{
+      {v2Mode?<span className="hint">Chưa hỗ trợ lưu/mở project hoặc xuất MP4 trong bản thử V2.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
         if (busy) return;
         setExportError('');
         setExportOpen(open);
@@ -1276,7 +1401,7 @@ export default function Studio() {
             </div>
           </form>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
       {/* Mounted only while a job runs: the cancel affordance appears and leaves
           with the job, so idle topbar markup stays stable and E2E can wait for
           the button to disappear after cancelling. Last topbar child, so its

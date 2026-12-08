@@ -14,6 +14,7 @@ import {MAX_SECTIONS,SECTION_LABELS,type SectionKind,type SongSection} from '../
 import {FPS,type Cue} from '../project.mjs';
 import {BACKGROUND_EFFECT_LABELS,type BackgroundEffect,type BackgroundEffectKind} from '../background-effects.mjs';
 import {type TemplateId} from '../style-templates.mjs';
+import type {EffectCategory} from '../effect-registry.mjs';
 import {QUOTA_NOTICE} from '../session.mjs';
 import {EFFECT_CATEGORY_LABELS,EFFECT_GROUP_LABELS,effectCatalog,templateCards} from '../library-catalog.mjs';
 import './library-dock.css';
@@ -57,7 +58,10 @@ export type LibraryDockProps={
   onAddSection:(kind:SectionKind)=>void;
   onRemoveSection:(start:number)=>void;
   onSeekSection:(start:number)=>void;
-  effectPreset:string;
+  effectPreset?:TemplateId;
+  templateCustomized?:boolean;
+  sessionUnavailable?:boolean;
+  typedEffects?:{enabled:boolean;lineAvailable:boolean;apply:(category:EffectCategory,id:string,scope:'project'|'line',hookEntrance?:boolean)=>void};
   onApplyTemplate:(id:TemplateId)=>void;
   backgroundEffects:readonly BackgroundEffect[];
   backgroundsActive:boolean;
@@ -221,7 +225,7 @@ function TemplatesCategory({p}:{p:LibraryDockProps}) {
           const active=p.effectPreset===card.id;
           const preview=card.preview;
           return (
-            <li key={card.id} className="library-template-card" data-strategy={card.strategy} data-active={active||undefined}>
+            <li key={card.id} className="library-template-card" data-template-id={card.id} data-strategy={card.strategy} data-active={active||undefined}>
               <div className="library-template-preview" data-position={preview.position}>
                 <span className="library-template-sample" style={{fontFamily:preview.fontFamily,fontStyle:preview.fontStyle,fontSize:preview.fontSize,lineHeight:preview.lineHeight,letterSpacing:preview.letterSpacing,color:preview.color,opacity:preview.opacity,textAlign:preview.align,textShadow:SHADOW_TEXT[preview.shadow]}}>{TEMPLATE_SAMPLE}</span>
               </div>
@@ -231,7 +235,7 @@ function TemplatesCategory({p}:{p:LibraryDockProps}) {
                 <span className="badge library-template-strategy">{card.strategy==='web-match'?'Web Match':'Native'}</span>
               </div>
               <p className="hint library-template-desc">{card.description}</p>
-              <Button type="button" variant="outline" size="sm" aria-pressed={active} onClick={()=>p.onApplyTemplate(card.id)}>{active?'Đang dùng':'Áp dụng'}</Button>
+              <Button type="button" variant="outline" size="sm" aria-pressed={active} onClick={()=>p.onApplyTemplate(card.id)}>{active?(p.templateCustomized?'Đã chỉnh ngoài mẫu':'Đang dùng'):'Áp dụng'}</Button>
             </li>
           );
         })}
@@ -241,9 +245,13 @@ function TemplatesCategory({p}:{p:LibraryDockProps}) {
 }
 
 function EffectsCategory({p}:{p:LibraryDockProps}) {
+  const [target,setTarget]=useState<'project'|'line'>('project');
+  const typed=p.typedEffects;
   return (
     <section className="panel">
-      <p className="hint">Danh mục hiệu ứng V2 chỉ xem trước — chưa áp dụng vào project hiện tại. Hiệu ứng nền bên dưới thêm vào timeline và chạy thật ngay.</p>
+      {typed?<label>Đích áp dụng <select aria-label="Đích áp dụng" value={target} onChange={e=>setTarget(e.target.value==='line'?'line':'project')}><option value="project">Project</option><option value="line" disabled={!typed.lineAvailable}>Dòng đang chọn</option></select></label>
+      :<p className="hint">Danh mục hiệu ứng V2 chỉ xem trước — chưa áp dụng vào project hiện tại. Hiệu ứng nền bên dưới thêm vào timeline và chạy thật ngay.</p>}
+      {typed&&!typed.enabled&&<p className="hint">Web Match không áp dụng hiệu ứng chữ native.</p>}
       {EFFECT_GROUPS.map(group=><div key={group.id} className="library-effect-group" data-group-id={group.id}>
         <h4 className="library-effect-title">{group.label}</h4>
         {group.previewOnly?group.effects.map(item=><div key={item.id} className="library-effect" data-category={item.category} data-hook={item.hook||undefined}>
@@ -256,7 +264,11 @@ function EffectsCategory({p}:{p:LibraryDockProps}) {
           <div className="library-effect-tags">
             {item.hook&&<span className="chip chip-hook">Hook</span>}
             {item.chips.map(chip=><span key={chip} className="chip">{chip}</span>)}
-            <span className="chip chip-preview" title="Áp dụng hiệu ứng V2 sẽ có khi runtime V2 được kích hoạt.">Xem trước</span>
+            {typed&&item.category!=='background'?<Button type="button" variant="outline" size="sm"
+              disabled={!typed.enabled||target==='line'&&(!typed.lineAvailable||item.category==='stage')}
+              onClick={()=>item.category!=='background'&&typed.apply(item.category,item.id,target,item.hook)}
+              aria-label={`Áp dụng ${item.name} cho ${target==='line'?'dòng':'project'}`}>Áp dụng</Button>
+            :<span className="chip chip-preview" title="Áp dụng hiệu ứng V2 sẽ có khi runtime V2 được kích hoạt.">Xem trước</span>}
           </div>
         </div>)
         :<>
@@ -290,15 +302,16 @@ function ProjectCategory({p}:{p:LibraryDockProps}) {
   if(missingClips)missing.push(`${missingClips} clip video`);
   return (
     <section className="panel">
-      <p className="subtle">{p.savedAt?`đã tự lưu lúc ${new Date(p.savedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</p>
+      <p className="subtle">{p.sessionUnavailable?'Bản thử V2 chỉ lưu trong bộ nhớ':p.savedAt?`đã tự lưu lúc ${new Date(p.savedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</p>
       <div className="library-project-actions">
-        <Button type="button" variant="outline" onClick={p.onSaveProject}>Lưu project</Button>
-        <label className="filebutton">Nạp project<input id="lib-project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)p.onLoadProject(file);}}/></label>
+        {!p.sessionUnavailable&&<><Button type="button" variant="outline" onClick={p.onSaveProject}>Lưu project</Button>
+        <label className="filebutton">Nạp project<input id="lib-project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)p.onLoadProject(file);}}/></label></>}
         <Button type="button" variant="outline" onClick={p.onRestartSession}>Bắt đầu lại</Button>
         {p.desktop&&<Button type="button" variant="outline" onClick={p.onResetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}
       </div>
+      {p.sessionUnavailable?<p className="hint">Chưa hỗ trợ lưu, mở project hoặc tự lưu.</p>:<>
       <p className="hint">File .json xuất theo định dạng project V1 hiện tại; file không chứa nhạc và video.</p>
-      <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất cùng nhạc và video trong trình duyệt.</p>
+      <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất cùng nhạc và video trong trình duyệt.</p></>}
       {missing.length>0&&<p className="error" role="status">Thiếu media: {missing.join(' · ')}.</p>}
       {p.quota&&<p className="error" role="status">{QUOTA_NOTICE}</p>}
     </section>
