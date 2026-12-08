@@ -4,7 +4,9 @@
 
 ---
 
-## 6A.1 — Canonical Editor Integration
+## 6A.1 — Canonical Editor Integration (complete)
+
+Verified and committed in `7a55be39e33490a8af594df67cd44ee76848b1b0`; see the [verification and handoff](./studio-v2-task-6a1-report.md). This is a development-only checkpoint, not runtime or session activation for ordinary users.
 
 Use the real Studio workspace and its existing five Inspector tabs, Library and Timeline with `createEditorV2` / `editorReducerV2` as the only project history owner. Build the demo directly from demo cues and `cloneTemplateStyle`; no V1-shaped intermediary, shadow fields or repeated migration. Keep blobs outside snapshots. Preserve stable clip and media IDs, sparse `styleOverride`, and full edited cue/word timing when the playable window is shorter.
 
@@ -14,7 +16,7 @@ Use the real Studio workspace and its existing five Inspector tabs, Library and 
 - Pass canonical V2 preview props to the protected Scene version dispatch. Verify the actual workspace against the twelve genuine pre-activation V1 references, without changing native zero or Web Match four-channel tolerances.
 - The temporary path is the isolated loopback Vite development workspace with `?task6a1=1`. Tests can supply an already-canonical fixture before startup. In this path, file import/export, MP4, migration and autosave are unavailable. Ordinary V1 startup is unchanged. Delete the query, synthetic seed and dual startup selection as part of separately authorized 6A.2, not now.
 
-## 6A.2 — Session Activation and Migration (separate authorization)
+## 6A.2 — Session Activation and Migration (pending authorization; not started)
 
 Make V2 the single runtime only after 6A.2 authorization. Retain the shared editor/workspace, remove temporary dev activation wiring, and keep a private fixture-injection seam in the test harness rather than a public startup API. Project file import/export and MP4 stay disabled until 6A.3.
 
