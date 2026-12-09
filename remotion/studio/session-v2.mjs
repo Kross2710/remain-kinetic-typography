@@ -88,7 +88,11 @@ function isRetryCandidateEligible({
   targetProject,
   migratedProject,
   hasExistingBlob,
+  supersededLegacyMedia,
 }) {
+  if (isRetryFlow && supersededLegacyMedia.has(key)) {
+    return false;
+  }
   if (isClipKey(key)) {
     const clipId = key.slice(CLIP_PREFIX.length);
     if (!activeClipIds.has(clipId)) {
@@ -289,6 +293,40 @@ export async function saveSessionV2(db, { record, media, clips, expectedWriteId 
       replacedWriteId = previousId;
 
       const versions = new Map(Object.entries(previous?.attachmentVersions ?? {}));
+      // The token is not proof that the corresponding Blob still exists.
+      const unchangedAttachments = new Set();
+      for (const [key, entry] of attachments) {
+        if (entry?.version && versions.get(key) === entry.version &&
+            (await requestResult(blobs.get(key)))?.blob) {
+          unchangedAttachments.add(key);
+        }
+      }
+      // A persisted blob version is only a deduplication token. Keep the user's
+      // source decision separately, even when the media write cannot commit.
+      const supersededLegacyMedia = new Set(previous?.supersededLegacyMedia ?? []);
+      const migration = await requestResult(sessions.get(MIGRATION_STATE_KEY));
+      if (migration?.status === 'completed-metadata-only') {
+        for (const [key, entry] of attachments) {
+          if (entry && !unchangedAttachments.has(key)) {
+            supersededLegacyMedia.add(key);
+          }
+        }
+        const previousProject = previous?.json ? parseProjectFileV2(previous.json) : null;
+        for (const kind of MEDIA_KINDS) {
+          const name = parsedProject.media[kind];
+          if (name === null || (typeof name === 'string' && name !== previousProject?.media[kind])) {
+            supersededLegacyMedia.add(MEDIA_KEYS[kind]);
+          }
+        }
+        const activeNames = collectClipNamesByMediaId(parsedProject);
+        if (previousProject) {
+          for (const [id, names] of collectClipNamesByMediaId(previousProject)) {
+            if (![...names].some((name) => activeNames.get(id)?.has(name))) {
+              supersededLegacyMedia.add(CLIP_PREFIX + id);
+            }
+          }
+        }
+      }
       const failedKinds = [];
       const failedClipIds = [];
       let quotaExceeded = metadataOnly;
@@ -311,7 +349,7 @@ export async function saveSessionV2(db, { record, media, clips, expectedWriteId 
         if (entry === undefined) {
           continue;
         }
-        if (entry?.version && versions.get(key) === entry.version) {
+        if (unchangedAttachments.has(key)) {
           continue;
         }
         if (entry && !metadataOnly && (await putMedia(blobs, key, entry))) {
@@ -347,6 +385,7 @@ export async function saveSessionV2(db, { record, media, clips, expectedWriteId 
         ...record,
         writeId,
         attachmentVersions: Object.fromEntries(versions),
+        supersededLegacyMedia: [...supersededLegacyMedia],
       };
       sessions.put(storedRecord, SESSION_KEY_V2);
       await complete;
@@ -748,6 +787,7 @@ export async function migrateV1SessionToV2({
         const v1ClipNames = collectClipNamesByMediaId(migrated.project);
         const targetClipNames = collectClipNamesByMediaId(targetProject);
         const eligibleCandidates = new Map();
+        const supersededLegacyMedia = new Set(existingSession.supersededLegacyMedia ?? []);
         for (const [key, entry] of candidateEntries) {
           const existingBlob = await requestResult(blobs.get(key));
           if (
@@ -761,6 +801,7 @@ export async function migrateV1SessionToV2({
               targetProject,
               migratedProject: migrated.project,
               hasExistingBlob: Boolean(existingBlob?.blob),
+              supersededLegacyMedia,
             })
           ) {
             eligibleCandidates.set(key, entry);
@@ -848,6 +889,7 @@ export async function migrateV1SessionToV2({
       let quotaExceeded = false;
 
       const versions = new Map(Object.entries(existingSession?.attachmentVersions ?? {}));
+      const supersededLegacyMedia = new Set(existingSession?.supersededLegacyMedia ?? []);
       for (const [key, entry] of candidateEntries) {
         const mediaKind = MEDIA_KINDS.find((kind) => MEDIA_KEYS[kind] === key);
         const existingBlob = isRetryFlow ? await requestResult(blobs.get(key)) : undefined;
@@ -862,6 +904,7 @@ export async function migrateV1SessionToV2({
             targetProject,
             migratedProject: migrated.project,
             hasExistingBlob: Boolean(existingBlob?.blob),
+            supersededLegacyMedia,
           })
         ) {
           continue;
