@@ -32,6 +32,8 @@ import { DEMO_SECONDS, FPS, validateProject } from '../project.mjs';
 import { validateProjectV2 } from '../project-v2.mjs';
 import { cloneTemplateStyle } from '../style-templates.mjs';
 import { startStudioServer } from '../server.mjs';
+import { BOOTSTRAP_READY } from '../v2-bootstrap.mjs';
+import { openSeedPage, seedV2Project, waitBootstrap } from './v2-session-fixture.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -142,14 +144,19 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') console.log(`[${item.id}] console:`, message.text()); });
     if(entry){
+      // Task 6A.2: the preview reference is reached through a real V2 session restore,
+      // seeded on an inert same-origin page with the accepted storage algorithm — the
+      // former `?task6a1=1` / `__task6a1Seed` seam no longer exists in the runtime.
       const seed=validateProjectV2({version:2,width:project.width,height:project.height,
         durationInFrames:DEMO_SECONDS*FPS,cues:project.cues,style:cloneTemplateStyle(entry.templateId)});
-      await context.addInitScript(project=>{window.__task6a1Seed=project;},seed);
+      await openSeedPage(page,base);
+      await seedV2Project(page,seed);
     }
-    await page.goto(entry?new URL('?task6a1=1',base).href:base);
+    await page.goto(base);
     await page.locator('.library').waitFor();
     if(entry){
       assert.equal(await page.locator('#project-file').count(),0,'file import must be unavailable in the V2 preview');
+      await waitBootstrap(page, BOOTSTRAP_READY);
     }else {
     // Wait for session bootstrap to settle (the first autosave is gated on it).
     await page.waitForFunction(() => {

@@ -4,15 +4,17 @@ import {execFileSync} from 'node:child_process';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {ensureBrowser} from '@remotion/renderer';
-import {chromium} from 'playwright-core';
 import {startStudioServer} from '../server.mjs';
+import {DB_NAME} from '../session.mjs';
+import {DB_NAME_V2} from '../session-v2.mjs';
+import {BOOTSTRAP_READY} from '../v2-bootstrap.mjs';
+import {launchBrowser, openSeedPage, seedV2Project, waitBootstrap} from './v2-session-fixture.mjs';
 
 const scratch=await mkdtemp(join(tmpdir(),'remain-6a1-'));
 const server=await startStudioServer({port:0,bindHost:'127.0.0.1',dev:true});
 let browser;
 try {
-  browser=await chromium.launch({executablePath:(await ensureBrowser()).path,args:['--no-sandbox']});
+  browser=await launchBrowser();
   const context=await browser.newContext({viewport:{width:1440,height:900}});
   await context.addInitScript(()=>{
     window.studioTestDbOpens=[];
@@ -24,11 +26,18 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   const renders=[];
   page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/render'))renders.push(r.url());});
-  await page.goto(`http://127.0.0.1:${server.address().port}/?task6a1=1`);
+  const baseUrl=`http://127.0.0.1:${server.address().port}`;
+  // Task 6A.2: the ordinary runtime opens the canonical V2 store and never the legacy one.
+  const assertStores=async target=>{
+    const opens=await target.evaluate(()=>window.studioTestDbOpens);
+    assert.ok(opens.includes(DB_NAME_V2),`canonical V2 store opens at startup (seen: ${opens.join(', ')||'none'})`);
+    assert.equal(opens.filter(name=>name===DB_NAME).length,0,'legacy V1 store is never opened');
+  };
+  await page.goto(baseUrl);
   await page.locator('[data-composable-line]').first().waitFor({timeout:8000});
-  assert.deepEqual(await page.evaluate(()=>window.studioTestDbOpens),[]);
+  await assertStores(page);
   assert.equal(await page.locator('#project-file').count(),0);
-  assert.ok(await page.getByText('Chưa hỗ trợ lưu/mở project hoặc xuất MP4 trong bản thử V2.').isVisible());
+  assert.ok(await page.getByText('Chưa hỗ trợ lưu/mở project hoặc xuất MP4; tính năng này sẽ có ở Task 6A.3.').isVisible());
   const aspect=page.locator('.topbar select');
   await aspect.selectOption('wide');
   await page.locator('.stage.wide').waitFor();
@@ -182,11 +191,18 @@ try {
 
   const {cloneTemplateStyle}=await import('../style-templates.mjs');
   const seed={version:2,width:720,height:1280,durationInFrames:1800,style:cloneTemplateStyle('classic'),cues:[{text:'Muộn',start:45,words:[{text:'Muộn',start:45}]}]};
+  // Task 6A.2 seeds a real V2 session through the accepted storage algorithm on an inert
+  // same-origin page, so bootstrap reads the document exactly like an ordinary restore.
   const seedPage=async value=>{
     const seeded=await browser.newContext({viewport:{width:1440,height:900}});
-    await seeded.addInitScript(project=>{window.__task6a1Seed=project;},value);
     const target=await seeded.newPage();
-    await target.goto(page.url());
+    await openSeedPage(target,baseUrl);
+    const result=await seedV2Project(target,value);
+    assert.equal(result.committed,true,'seeded V2 session must commit');
+    await target.goto(baseUrl);
+    // Bootstrap must settle before the timeline is read: the demo project renders first
+    // and would otherwise report its own length instead of the restored document's.
+    await waitBootstrap(target,BOOTSTRAP_READY);
     await target.locator('#timeline').waitFor();
     return {target,seeded};
   };
@@ -232,8 +248,8 @@ try {
 
   assert.deepEqual(errors,[]);
   assert.deepEqual(renders,[]);
-  assert.deepEqual(await page.evaluate(()=>window.studioTestDbOpens),[]);
-  console.log('V2 workspace: canonical history, Library/Inspector cross-template effects, track edits and playable undo, attachment/sections/background, no session/render operations');
+  await assertStores(page);
+  console.log('V2 workspace: canonical history, Library/Inspector cross-template effects, track edits and playable undo, attachment/sections/background, V2 session store only, no render operations');
 } finally {
   await browser?.close();
   server.closeAllConnections();

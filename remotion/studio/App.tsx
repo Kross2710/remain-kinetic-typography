@@ -21,7 +21,7 @@ import {LyricSyncPanel} from '@/components/LyricSyncPanel';
 import {EffectsPanel} from '@/components/EffectsPanel';
 import {EffectsPanelV2} from '@/components/EffectsPanelV2';
 import {canUndoV2,canRedoV2,createEditorV2,editorReducerV2,toProjectV2,type EditorActionV2,type EditorStateV2,type ProjectStylePatch} from './editor-v2.mjs';
-import {type ProjectV2} from './project-v2.mjs';
+import {parseProjectFileV2,type ProjectV2} from './project-v2.mjs';
 import {cloneTemplateStyle,isTemplateCustomized,TEMPLATE_LABELS,type TemplateId} from './style-templates.mjs';
 import {validateSlotOverride,type EffectCategory} from './effect-registry.mjs';
 import {resolveCueStyle} from './style-resolve.mjs';
@@ -31,7 +31,13 @@ import {validateBackgroundEffects,type BackgroundEffect,type BackgroundEffectKin
 import {splitCue} from './timeline.mjs';
 import {MAX_SECTIONS,PRESETS,PRESET_LABELS,type Effect,type MotionId,type SectionKind,type SongSection} from './effects.mjs';
 import {canRedo,canUndo,clampView,contentWidth,createEditor,createView,cuesToLrc,editorReducer,MAX_PROJECT_FILE_BYTES,parseProjectFile,serializeProject,xToTime,zoomView,type EditorAction,type EditorState,type View} from './editor.mjs';
-import {buildSessionRecord,forgetJobId,loadSession,openStudioDb,QUOTA_NOTICE,readJobId,rememberJobId,saveSession,storedLengthFrames,type MediaSnapshot,type SessionSnapshot,type StoredMedia} from './session.mjs';
+// Task 6A.2: the ordinary runtime persists through the V2 session store only. The V1
+// session module stays in the bundle read-only (session-v2.mjs reuses its constants and
+// `storedLengthFrames`), and its import/export/reset entry points are no longer wired
+// into startup.
+import {storedLengthFrames,type MediaSnapshot,type StoredMedia} from './session.mjs';
+import {buildSessionRecordV2,forgetJobIdV2,loadSessionV2,QUOTA_NOTICE_V2,readJobIdV2,readLegacyV1Backup,rememberJobIdV2,saveSessionV2} from './session-v2.mjs';
+import {BOOTSTRAP_CONSENT,BOOTSTRAP_FAILED,BOOTSTRAP_LOADING,BOOTSTRAP_MIGRATING,BOOTSTRAP_READY,bootstrapV2Session,runV1Migration} from './v2-bootstrap.mjs';
 import {clipSpans,moveClip,muteClip,removeClip,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
 import {formatEta} from './eta.mjs';
 import {DEFAULT_LAYOUT_PREFS,LAYOUT_PREFS_VERSION,LAYOUT_STORAGE_KEY,PANEL_BOUNDS,parseLayoutPrefs,readStoredLayoutPrefs,writeStoredLayoutPrefs,type LayoutPrefs} from './layout-prefs.mjs';
@@ -46,6 +52,17 @@ type LocalMedia={file:File;src:string;seconds:number;version:string};
 const storeMedia=(media:LocalMedia):StoredMedia=>({name:media.file.name,seconds:media.seconds,blob:media.file,version:media.version});
 const restoreMedia=(entry:StoredMedia):LocalMedia=>({file:new File([entry.blob],entry.name,{type:entry.blob.type}),src:URL.createObjectURL(entry.blob),seconds:entry.seconds,version:entry.version ?? createClipId()});
 type Sources=Record<string,LocalMedia>;
+/** The settled V2 session record handed to the app by `v2-bootstrap.mjs`. */
+type V2Snapshot=NonNullable<Awaited<ReturnType<typeof loadSessionV2>>>;
+/** Normalized `migration-state` diagnostics (IndexedDB payloads are untyped). */
+type MigrationNotice={status:string;quotaExceeded:boolean;canRetryMediaCopy:boolean};
+function toMigrationNotice(state:unknown):MigrationNotice|null {
+  if(!state||typeof state!=='object')return null;
+  const raw=state as Record<string,unknown>;
+  return typeof raw.status==='string'
+    ?{status:raw.status,quotaExceeded:raw.quotaExceeded===true,canRetryMediaCopy:raw.canRetryMediaCopy===true}
+    :null;
+}
 type StudioEditState={editor:EditorState|EditorStateV2;sources:Sources};
 type StudioEditAction=(EditorAction & {sources?:Sources}) | {type:'relink';sources:Sources} | {type:'v2';action:EditorActionV2;sources?:Sources};
 const isEditorV2=(editor:StudioEditState['editor']):editor is EditorStateV2=>'version' in editor && editor.version===2;
@@ -102,6 +119,12 @@ async function probeMedia(kind:MediaKind,file:File):Promise<LocalMedia> {
   } catch(error){URL.revokeObjectURL(src);throw error;}
   finally {probe.onloadedmetadata=null;probe.onerror=null;probe.removeAttribute('src');probe.load();}
 }
+/**
+ * Task 6A.2: the ordinary runtime is V2. The V1 file-import/export and V1 effect-editor
+ * paths are kept only as compatibility/rollback reference; they stay unreachable until
+ * 6A.3 re-introduces file I/O on the canonical V2 document.
+ */
+const V1_LEGACY_UI_ENABLED: boolean = false;
 type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null};
 type RenderJobResponse={id:string;status:string;phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null;error?:string};
 const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
@@ -122,8 +145,7 @@ function useDesktopWorkspace() {
   return useSyncExternalStore(subscribeDesktopWorkspace,()=>window.matchMedia(DESKTOP_WORKSPACE_QUERY).matches,()=>false);
 }
 
-export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: ProjectV2;v2Preview?:boolean} = {}) {
-  const v2Mode=v2Preview;
+export default function Studio() {
   const player=useRef<PlayerRef>(null);
   const tapPanel=useRef<HTMLElement>(null);
   const uploadSeq=useRef({audio:0,video:0});
@@ -143,12 +165,15 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
   const [effect,setEffect]=useState<Effect>(PRESETS.whisper);
   const [legacySections,setLegacySections]=useState<SongSection[]>([]);
   const [legacyShowSections,setLegacyShowSections]=useState(false);
-  const [draft,setDraft]=useState(()=>previewSeed?cuesToLrc(previewSeed.cues):sample);
+  const [draft,setDraft]=useState(()=>sample);
   const [inspectorTab,setInspectorTab]=useState('sync');
   // Library dock category is a transient UI selection (not a layout pref):
   // layout prefs must stay free of project/media data, so it is not persisted.
   const [libraryCategory,setLibraryCategory]=useState<LibraryCategory>('media');
-  const [{editor,sources},edit]=useReducer(studioEdit,v2Mode?(previewSeed ?? demoV2()):undefined,(seed):StudioEditState=>({editor:seed?createEditorV2(seed):createEditor(demoCues),sources:{}}));
+  // Task 6A.2: the ordinary runtime owns one authoritative V2 editor history. A fresh
+  // profile starts on the valid demo V2 project and is replaced by the stored session
+  // as soon as bootstrap settles; nothing is written before then.
+  const [{editor,sources},edit]=useReducer(studioEdit,demoV2(),(seed):StudioEditState=>({editor:createEditorV2(seed),sources:{}}));
   const v2=isEditorV2(editor)?editor:null;
   const style=v2?.style;
   const webMatch=style?style.strategy==='web-match':effect.preset==='web-match';
@@ -201,6 +226,15 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
   const pendingAutosave=useRef(0);
   const [sessionSavedAt,setSessionSavedAt]=useState<number|null>(null);
   const [sessionQuota,setSessionQuota]=useState(false);
+  // Task 6A.2 bootstrap lifecycle. Every autosave path (immediate media saves, the
+  // debounced save, delayed callbacks and the unload flush) stays disabled until the
+  // session settles at `ready` and the user has not declined the legacy decision.
+  const [bootstrapState,setBootstrapState]=useState<string>(BOOTSTRAP_LOADING);
+  const [bootstrapError,setBootstrapError]=useState('');
+  const [migration,setMigration]=useState<MigrationNotice|null>(null);
+  const [hasLegacyBackup,setHasLegacyBackup]=useState(false);
+  const [migrationDeclined,setMigrationDeclined]=useState(false);
+  const persistEnabled=bootstrapState===BOOTSTRAP_READY&&!migrationDeclined;
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const [renderMode,setRenderMode]=useState<'all'|'range'>('all');
@@ -222,7 +256,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
   // No project, session, or media data lives here, and the mobile stacked
   // layout ignores these prefs entirely.
   const desktopWorkspace=useDesktopWorkspace();
-  const [storedLayout]=useState(()=>readStoredLayoutPrefs(v2Mode?undefined:window.localStorage));
+  const [storedLayout]=useState(()=>readStoredLayoutPrefs(window.localStorage));
   const layoutPrefsRef=useRef(storedLayout.prefs);
   // Narrow desktops (781–1023px) prefer the collapsed Library rail on first
   // run; a stored pref always wins over the viewport heuristic.
@@ -461,7 +495,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
     mediaState.current[kind]=media;
     if(kind==='audio')setAudio(media);else setVideo(media);
     // Save after React commits so the metadata and files come from the same render.
-    if(save&&!v2Mode)requestSave();
+    if(save)requestSave();
   }
   async function chooseMedia(kind:MediaKind,file:File) {
     const seq=++uploadSeq.current[kind];
@@ -516,7 +550,9 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
       if(total>MAX_VIDEO_BYTES)throw Error('Tổng video của project tối đa 100 MiB.');
       edit(relinkId?{type:'relink',sources:added}:{type:'commit',cues:state.cues,videoTrack:next,sources:added});
       published=true;
-      if(!v2Mode)requestSave();
+      // Clip attachments are persisted immediately; `persistSession` still refuses to
+      // write while bootstrap or the migration decision is unsettled.
+      requestSave();
       setNotice(relinkId?'Đã chọn lại video nguồn.':`Đã thêm ${files.length} clip.`);
     } catch(e){if(generation===projectGeneration.current)setError(errText(e));}
     finally {
@@ -697,12 +733,12 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
     } catch(error){setError(errText(error));}
   }
   function editEffect(value:Effect,scope:'project'|'line') {
-    if(v2Mode)return;
+    if(!V1_LEGACY_UI_ENABLED)return;
     if(scope==='project')setEffect({...value,motion:effect.motion});
     else if(cue && value.preset!=='web-match' && !webMatch)edit({type:'commit',cues:cues.map((c,i)=>i===line?{...c,effect:{...value,motion:undefined}}:c)});
   }
   function editMotion(id:MotionId,value:boolean|undefined,scope:'project'|'line') {
-    if(v2Mode||webMatch)return;
+    if(!V1_LEGACY_UI_ENABLED||webMatch)return;
     if(scope==='project')setEffect(previous=>({...previous,motion:{...previous.motion,[id]:value===true}}));
     else if(cue && id!=='flow'){
       const motion={...legacyCue?.motion};
@@ -770,7 +806,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
   const canExport=!exportUnavailable;
   function saveProject() {
-    if(v2Mode)return;
+    if(!V1_LEGACY_UI_ENABLED)return;
     setError('');setNotice('');
     try {
       const json=serializeProject({project:{...project,durationInFrames:storedLengthFrames({length,cues}),cues,sections},renderRange,media:persistedMedia});
@@ -781,7 +817,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
     } catch(e){setError(errText(e));}
   }
   async function loadProject(file:File) {
-    if(v2Mode)return;
+    if(!V1_LEGACY_UI_ENABLED)return;
     try {
       if(file.size>MAX_PROJECT_FILE_BYTES) throw Error('File project tối đa 1 MiB.');
       const loaded=parseProjectFile(await file.text());
@@ -848,7 +884,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
     uploadAbort.current?.abort();
   }
   async function exportClip() {
-    if(v2Mode)return;
+    if(!V1_LEGACY_UI_ENABLED)return;
     if (busy || uploadAbort.current || rangeError || !canExport) return;
     setError('');setExportError('');setNotice('');setBusy(true);
     setRenderJob({phase:'upload',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
@@ -868,7 +904,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
       const {jobId}=await started.json();
       activeJobId.current=jobId;
       // The id is the only handle to a render that outlives this page.
-      rememberJobId(jobId);
+      rememberJobIdV2(jobId);
       setExportOpen(false);
       const finished=await watchRenderJob(jobId);
       if(finished.status==='cancelled'){setNotice('Đã huỷ render.');return;}
@@ -880,7 +916,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
       else if(activeJobId.current)setError(errText(e));
       else setExportError(errText(e));
     }
-    finally {activeJobId.current=null;forgetJobId();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
+    finally {activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
   }
 
   const downloadJobFile=useEffectEvent(async (id:string)=>{
@@ -906,23 +942,25 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
       else if(finished.status==='cancelled')setNotice('Render đã bị huỷ.');
       else setError(finished.error || 'Render đã mất.');
     } catch(e){setError(errText(e));}
-    finally {activeJobId.current=null;forgetJobId();setRenderJob(null);setBusy(false);}
+    finally {activeJobId.current=null;forgetJobIdV2();setRenderJob(null);setBusy(false);}
   });
 
-  const applySession=useEffectEvent((snapshot:SessionSnapshot)=>{
-    const loaded=parseProjectFile(snapshot.record.json);
+  // Task 6A.2: restores the authoritative V2 session. The stored document is the only
+  // source of truth — the playback projection, perspective drafts and the transient
+  // export-range inputs are never read back out of it.
+  const applySession=useEffectEvent((snapshot:V2Snapshot)=>{
+    const loaded=parseProjectFileV2(snapshot.record.json);
     setExpectedMedia({audio:loaded.media.audio ?? null, video:loaded.media.video ?? null});
     setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
     const sources=Object.fromEntries(Object.entries(snapshot.clips).map(([id,entry])=>[id,restoreMedia(entry)]));
-    edit({type:'reset',cues:loaded.cues,videoTrack:loaded.videoTrack,backgroundEffects:loaded.backgroundEffects,sources});
+    edit({type:'v2',action:{type:'reset',project:loaded},sources});
     setDraft(cuesToLrc(loaded.cues));
-    setWide(loaded.width===1280);
-    setEffect(loaded.effect ?? PRESETS.classic);
-    setLegacySections(loaded.sections ?? []);
-    setShowSections(loaded.showSections===true);
     if(loaded.renderRange){setRenderMode('range');setRangeStart(String(loaded.renderRange.startFrame/FPS));setRangeEnd(String(loaded.renderRange.endFrame/FPS));}
     else {setRenderMode('all');setRangeStart('0');setRangeEnd(null);}
     restoredView.current=snapshot.record.view;
+    // Step 3: the CAS baseline is the writeId the store actually holds, so the first
+    // edit after a restore is rejected when another tab won the race in the meantime.
+    lastSave.current={...lastSave.current,writeId:snapshot.writeId ?? null};
     // The layout effect only re-fits on a duration change, and a lyrics-only
     // session (or a clip of the same length) does not change it: bump the
     // effect so the saved zoom is applied now instead of on the next fit.
@@ -937,16 +975,21 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
 
   const persistSession=useEffectEvent(async ()=>{
     const db=sessionDb.current;
-    if(v2Mode||!db||!sessionReady||sessionRestoring.current||savingContent.current===sessionContent||supersededContent.current===sessionContent)return;
+    // Step 4: only the canonical document is persisted — never the playback-only
+    // projection, the transient export range, or a perspective draft. A missing
+    // canonical project means bootstrap has not settled, so nothing is written.
+    if(!db||!sessionReady||!persistEnabled||!canonicalProject||sessionRestoring.current||savingContent.current===sessionContent||supersededContent.current===sessionContent)return;
     const generation=projectGeneration.current;
-    const unchanged=lastSave.current.content===sessionContent;
     savingContent.current=sessionContent;
     try {
-      // The preview drops markers past the current duration; the session must
-      // keep every section the user placed, exactly like the .json file does.
-      const record=buildSessionRecord({project:{...project,sections},cues,length,renderRange,media:persistedMedia,view,savedAt:Date.now()});
+      // Step 3: the document keeps its own duration and lyric clock even when the
+      // bound media is shorter; `renderRange` is omitted so the canonical value wins.
+      const record=buildSessionRecordV2({project:canonicalProject,length:canonicalProject.durationInFrames,media:persistedMedia,view,savedAt:Date.now()});
       const clips=Object.fromEntries(Object.entries(currentSources).map(([id,source])=>[id,storeMedia(source)]));
-      const outcome=await saveSession(db,{record,clips,expectedWriteId:unchanged?lastSave.current.writeId:undefined,
+      // Step 3: a rejected write is a concurrent winner, not a retry opportunity —
+      // re-sending with a newer writeId would silently clobber the other tab. The
+      // baseline is always the last writeId this tab observed (`null` = no record yet).
+      const outcome=await saveSessionV2(db,{record,clips,expectedWriteId:lastSave.current.writeId,
         media:{audio:audio?storeMedia(audio):null,video:videoMode||!video?null:storeMedia(video)}});
       if(generation!==projectGeneration.current)return;
       if(!outcome.committed){supersededContent.current=sessionContent;return;}
@@ -961,16 +1004,17 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
   });
 
   function restartSession(mode:'demo'|'video'='demo') {
-    if(mode==='video'&&(undoable||videoTrack?.length||audio||video||missingMedia)&&!window.confirm('Tạo project video mới và thay phiên hiện tại? Hãy lưu JSON trước nếu muốn giữ bản dựng.'))return;
+    if(mode==='video'&&(undoable||videoTrack?.length||audio||video||missingMedia)&&!window.confirm('Tạo project video mới và thay phiên hiện tại? Bản tự lưu V2 đang giữ sẽ bị thay thế.'))return;
     ++projectGeneration.current;setReadingClips(false);
     setLegacyTiming(null);
     closePerspective();
-    if(!v2Mode)forgetJobId();
+    forgetJobIdV2();
     setSessionSavedAt(null);setSessionQuota(false);
-    if(v2Mode)edit({type:'v2',action:{type:'reset',project:demoV2(mode==='video')},sources:{}});
-    else edit({type:'reset',cues:mode==='video'?[]:demoCues,videoTrack:mode==='video'?[]:undefined,backgroundEffects:mode==='video'?[]:undefined,sources:{}});
+    // Step 2: a reset only rewrites the V2 session. Terminal migration markers, the
+    // legacy `remain-studio` database and `legacy-v1-backup` are never touched, so a
+    // reset cannot resurrect legacy data.
+    edit({type:'v2',action:{type:'reset',project:demoV2(mode==='video')},sources:{}});
     setDraft(mode==='video'?'':sample);
-    if(!v2Mode){setWide(false);setEffect(mode==='video'?PRESETS.classic:PRESETS.whisper);setLegacySections([]);setLegacyShowSections(false);}
     setRenderMode('all');setRangeStart('0');setRangeEnd(null);
     removeMedia('audio');removeMedia('video');
     restoredView.current=null;
@@ -982,7 +1026,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
 
   const persistLayout=(prefs:LayoutPrefs)=>{
     layoutPrefsRef.current=prefs;
-    if(!v2Mode)writeStoredLayoutPrefs(window.localStorage,prefs);
+    writeStoredLayoutPrefs(window.localStorage,prefs);
   };
   // Panel ids carry a workspace- prefix (the bare id "timeline" would collide
   // with the ruler slider), so layout payloads are remapped onto prefs keys.
@@ -1037,7 +1081,7 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
   function resetLayout() {
     // UI-only reset: drop the stored prefs and restore defaults imperatively,
     // without remounting the zones (the Player keeps playing).
-    if(!v2Mode)try {window.localStorage.removeItem(LAYOUT_STORAGE_KEY);} catch {}
+    try {window.localStorage.removeItem(LAYOUT_STORAGE_KEY);} catch {}
     const railCollapsed=!window.matchMedia('(min-width: 1024px)').matches;
     const prefs:LayoutPrefs={version:LAYOUT_PREFS_VERSION,libraryCollapsed:railCollapsed,vertical:{...DEFAULT_LAYOUT_PREFS.vertical},horizontal:{...DEFAULT_LAYOUT_PREFS.horizontal}};
     layoutPrefsRef.current=prefs;
@@ -1106,45 +1150,147 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
     // The breakpoint switch swaps the timeline zone element, so rebind on it.
   }, [desktopWorkspace]);
 
-  useEffect(()=>{
-    if(v2Mode)return;
-    // Restore before anything can be written, so a reload never overwrites the
-    // session it has not read yet.
-    let cancelled=false;
+  // Step 2: settle the session before anything can be written, so a reload never
+  // overwrites the session it has not read yet and no demo save can clobber a
+  // pending migration decision. Shared by startup and by the explicit retry.
+  const runBootstrap=useEffectEvent(async (isCancelled:()=>boolean)=>{
     const generation=projectGeneration.current;
-    void (async()=>{
-      try {
-        const db=await openStudioDb();
-        if(cancelled){db.close();return;}
-        sessionDb.current=db;
-        sessionRestoring.current=true;
-        const snapshot=await loadSession(db,{pruneLegacyOrphans:true});
-        if(cancelled)return;
-        lastSave.current.writeId=snapshot?.writeId ?? null;
-        if(snapshot && generation===projectGeneration.current)applySession(snapshot);
+    sessionRestoring.current=true;
+    try {
+      const outcome=await bootstrapV2Session();
+      if(isCancelled()){outcome.db.close();return;}
+      sessionDb.current=outcome.db;
+      lastSave.current.writeId=outcome.snapshot?.writeId ?? null;
+      setMigration(toMigrationNotice(outcome.migration));
+      setHasLegacyBackup(outcome.hasBackup);
+      if(outcome.state===BOOTSTRAP_CONSENT){
+        // Legacy data exists and the user has not decided: nothing is loaded into the
+        // editor and neither database is written.
         sessionRestoring.current=false;
-        setSessionReady(true);
-        setSessionSavedAt(snapshot?.record.savedAt ?? null);
-        const jobId=readJobId();
-        if(jobId && !cancelled)void resumeRenderJob(jobId);
-      } catch {
-        sessionRestoring.current=false;
-        if(!cancelled){setSessionReady(Boolean(sessionDb.current));setError('Không đọc được project đã lưu trong trình duyệt.');}
+        setBootstrapState(BOOTSTRAP_CONSENT);
+        return;
       }
-    })();
+      if(outcome.snapshot && generation===projectGeneration.current)applySession(outcome.snapshot);
+      sessionRestoring.current=false;
+      setBootstrapState(BOOTSTRAP_READY);
+      setSessionReady(true);
+      setSessionSavedAt(outcome.snapshot?.record.savedAt ?? null);
+      const jobId=readJobIdV2();
+      if(jobId && !isCancelled())void resumeRenderJob(jobId);
+    } catch(error){
+      sessionRestoring.current=false;
+      if(!isCancelled()){
+        // Step 2: a failed bootstrap keeps every autosave path disabled and preserves
+        // the diagnostics for a safe retry instead of persisting a demo project.
+        setBootstrapState(BOOTSTRAP_FAILED);
+        setBootstrapError(errText(error));
+      }
+    }
+  });
+  useEffect(()=>{
+    let cancelled=false;
+    void runBootstrap(()=>cancelled);
     return ()=>{cancelled=true;sessionDb.current?.close();sessionDb.current=null;};
   },[]);
+  // Step 2: the legacy decision is explicit and reversible. Accepting runs the accepted
+  // one-way migration; declining writes neither database and leaves persistence off.
+  const acceptMigration=useEffectEvent(async ()=>{
+    const db=sessionDb.current;
+    if(!db||bootstrapState!==BOOTSTRAP_CONSENT)return;
+    setBootstrapState(BOOTSTRAP_MIGRATING);
+    setError('');setNotice('');
+    sessionRestoring.current=true;
+    try {
+      const result=await runV1Migration({v2Db:db});
+      if(result.snapshot)applySession(result.snapshot);
+      lastSave.current.writeId=result.snapshot?.writeId ?? null;
+      setMigration(toMigrationNotice(result.migration));
+      setHasLegacyBackup(result.hasBackup);
+      sessionRestoring.current=false;
+      setMigrationDeclined(false);
+      setSessionReady(true);
+      setBootstrapState(BOOTSTRAP_READY);
+      setSessionSavedAt(result.snapshot?.record.savedAt ?? null);
+      setNotice(result.outcome?.status==='completed-metadata-only'
+        ?'Đã chuyển project V1 sang V2. Một phần media chưa sao chép được — hãy chọn lại file.'
+        :'Đã chuyển project V1 sang V2. Dữ liệu V1 cũ được giữ nguyên để tra cứu.');
+    } catch(error){
+      sessionRestoring.current=false;
+      setBootstrapState(BOOTSTRAP_FAILED);
+      setBootstrapError(errText(error));
+    }
+  });
+  const declineMigration=useEffectEvent(()=>{
+    if(bootstrapState!==BOOTSTRAP_CONSENT)return;
+    // Neither database is touched; the in-memory project stays editable but unsaved
+    // until the user reconsiders or confirms a deliberate fresh start.
+    setMigrationDeclined(true);
+    setBootstrapState(BOOTSTRAP_READY);
+    setNotice('Đã bỏ qua dữ liệu V1. Project V2 hiện tại chưa được tự lưu.');
+  });
+  const startFreshWithoutMigration=useEffectEvent(()=>{
+    if(!window.confirm('Bắt đầu lại với project V2 mới? Dữ liệu V1 cũ không được chuyển sang V2, và Studio sẽ tự lưu project V2 từ bây giờ.'))return;
+    setMigrationDeclined(false);
+    setBootstrapError('');
+    setBootstrapState(BOOTSTRAP_READY);
+    setSessionReady(true);
+    restartSession();
+  });
+  const reconsiderMigration=useEffectEvent(()=>{
+    setMigrationDeclined(false);
+    setBootstrapState(BOOTSTRAP_CONSENT);
+  });
+  const retryMigration=useEffectEvent(async ()=>{
+    const db=sessionDb.current;
+    if(!db||!migration?.canRetryMediaCopy)return;
+    setBootstrapState(BOOTSTRAP_MIGRATING);
+    sessionRestoring.current=true;
+    try {
+      const result=await runV1Migration({v2Db:db,allowMediaRetry:true,expectedRetryWriteId:lastSave.current.writeId ?? undefined});
+      if(result.snapshot)applySession(result.snapshot);
+      lastSave.current.writeId=result.snapshot?.writeId ?? null;
+      setMigration(toMigrationNotice(result.migration));
+      sessionRestoring.current=false;
+      setSessionQuota(false);
+      setBootstrapState(BOOTSTRAP_READY);
+      setNotice(result.outcome?.status==='completed-metadata-only'
+        ?'Vẫn còn media chưa sao chép được. Hãy chọn lại file cho các mục còn thiếu.'
+        :'Đã sao chép lại phần media V1 còn có thể khôi phục.');
+    } catch(error){
+      sessionRestoring.current=false;
+      setBootstrapState(BOOTSTRAP_FAILED);
+      setBootstrapError(errText(error));
+    }
+  });
+  // Step 6: the archived legacy V1 project JSON is exported verbatim, and only when an
+  // actual `legacy-v1-backup` record exists. It is a project-JSON backup, not a media
+  // archive — the V1 blobs stay in the untouched legacy database.
+  const exportLegacyBackup=useEffectEvent(async ()=>{
+    const db=sessionDb.current;
+    if(!db)return;
+    try {
+      const backup=await readLegacyV1Backup(db);
+      if(!backup){setNotice('Không có bản sao lưu project V1 trong trình duyệt.');return;}
+      const url=URL.createObjectURL(new Blob([backup.json],{type:'application/json'}));
+      const a=document.createElement('a');a.href=url;a.download='remain-studio-legacy-v1-backup.json';a.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+    } catch {
+      setNotice('Không đọc được bản sao lưu project V1.');
+    }
+  });
   useEffect(()=>{
-    if(!sessionReady)return;
+    // Step 3: every autosave path funnels through here, so this single gate is what
+    // keeps immediate media saves, debounced saves, delayed callbacks and the unload
+    // flush disabled until bootstrap and the migration decision have settled.
+    if(!sessionReady||!persistEnabled)return;
     const immediate=handledImmediateSave.current!==saveNow;
     handledImmediateSave.current=saveNow;
     if(lastSave.current.content===sessionContent)return;
     if(immediate){void persistSession();return;}
     pendingAutosave.current=window.setTimeout(()=>void persistSession(),500);
     return ()=>window.clearTimeout(pendingAutosave.current);
-  },[sessionReady,sessionContent,saveNow]);
+  },[sessionReady,persistEnabled,sessionContent,saveNow]);
   useEffect(()=>{
-    if(v2Mode)return;
     // Zoom and scroll are not worth a write per drag, but they should not be lost
     // when the tab is closed or hidden.
     const flush=()=>{window.clearTimeout(pendingAutosave.current);void persistSession();};
@@ -1202,7 +1348,10 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
       templateCustomized={templateCustomized}
       onApplyTemplate={applyTemplate}
       typedEffects={style?{enabled:!webMatch,lineAvailable:Boolean(cueV2),apply:changeSlot}:undefined}
-      sessionUnavailable={v2Mode}
+      sessionUnavailable={!persistEnabled}
+      fileIOUnavailable={!V1_LEGACY_UI_ENABLED}
+      hasLegacyBackup={hasLegacyBackup}
+      onExportLegacyBackup={exportLegacyBackup}
       backgroundEffects={backgroundEffects??[]}
       backgroundsActive={timedBackgroundAvailable}
       onAddBackground={kind=>addBackground(kind,frame)}
@@ -1293,11 +1442,15 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
         </TabsContent>
         <TabsContent value="project" forceMount>
         <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
-          {v2Mode?<p className="hint">Bản thử V2 chỉ lưu trong bộ nhớ; tải lại sẽ mất chỉnh sửa.</p>:<>
+          {!V1_LEGACY_UI_ENABLED?<>
+          <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
+          <p className="hint">Studio tự lưu project V2 cùng nhạc và video trong trình duyệt; reload trang không mất project.</p>
+          <p className="hint">Chưa hỗ trợ tải/xuất file project — tính năng này sẽ có ở Task 6A.3.</p>
+          {sessionQuota && <p className="error" role="status">{QUOTA_NOTICE_V2}</p>}
+          </>:<>
           <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={saveProject}>Lưu project</Button><label className="filebutton">Nạp project<input id="project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void loadProject(file);}}/></label><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
           <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất, zoom cùng nhạc và video trong trình duyệt. Reload trang không mất project.</p>
           <p className="hint">File .json để dành hoặc chuyển máy; nó không chứa nhạc và video.</p>
-          {sessionQuota && <p className="error" role="status">{QUOTA_NOTICE}</p>}
           </>}
           {v2&&<div className="flex flex-wrap gap-2" aria-label="Phạm vi xuất trong bộ nhớ">
             <span className="hint">{playableRange?`${seconds(playableRange.startFrame/FPS)} – ${seconds(playableRange.endFrame/FPS)}`:'Toàn bộ timeline'}{selectedRange&&selectedRange.endFrame>length?' · Giới hạn theo media hiện tại':''}</span>
@@ -1330,11 +1483,11 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
     </section>
   );
 
-  return <div className="studio">
+  return <div className="studio" data-bootstrap={bootstrapState} data-migration={migrationDeclined?'declined':(migration?.status ?? 'none')}>
     <header className="topbar">
       <div className="identity"><span className="mark" aria-hidden="true">R</span><div><h1>Remain Studio</h1><span>VIDEO CHỮ CHUYỂN ĐỘNG</span></div></div>
       <div className="toolbar min-w-0 flex-wrap justify-end"><Button type="button" variant="outline" disabled={busy} onClick={()=>restartSession('video')}>Project video mới</Button><label>Khung hình<select value={wide?'wide':'tall'} onChange={e=>setWide(e.target.value==='wide')}><option value="tall">9:16 · Dọc</option><option value="wide">16:9 · Ngang</option></select></label>
-      {v2Mode?<span className="hint">Chưa hỗ trợ lưu/mở project hoặc xuất MP4 trong bản thử V2.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
+      {!V1_LEGACY_UI_ENABLED?<span className="hint">Chưa hỗ trợ lưu/mở project hoặc xuất MP4; tính năng này sẽ có ở Task 6A.3.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
         if (busy) return;
         setExportError('');
         setExportOpen(open);
@@ -1408,6 +1561,39 @@ export default function Studio({previewSeed,v2Preview=false}: {previewSeed?: Pro
           mount never shifts the controls beside it. */}
       {busy && !exportOpen && <Button ref={cancelRenderButton} type="button" variant="outline" className="px-3 min-[781px]:px-4" onClick={cancelRender}>Huỷ render</Button>}</div>
     </header>
+    {(bootstrapState!==BOOTSTRAP_READY||migrationDeclined||migration?.canRetryMediaCopy)&&<div className="panel" role="status" aria-live="polite" style={{gap:6}}>
+      {bootstrapState===BOOTSTRAP_LOADING&&<p className="hint">Đang đọc phiên đã lưu trong trình duyệt…</p>}
+      {bootstrapState===BOOTSTRAP_MIGRATING&&<p className="hint">Đang chuyển project V1 sang V2…</p>}
+      {bootstrapState===BOOTSTRAP_CONSENT&&!migrationDeclined&&<>
+        <p>Studio tìm thấy project V1 đã lưu trong trình duyệt. Chuyển sang V2 để tiếp tục chỉnh sửa?</p>
+        <p className="hint">Dữ liệu V1 được giữ nguyên và một bản sao lưu JSON được lưu lại. Việc chuyển là một chiều: V2 không quay lại V1 được.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" onClick={()=>void acceptMigration()}>Đồng ý chuyển sang V2</Button>
+          <Button type="button" variant="outline" onClick={declineMigration}>Để sau</Button>
+        </div>
+      </>}
+      {migrationDeclined&&bootstrapState===BOOTSTRAP_READY&&<>
+        <p>Đã bỏ qua dữ liệu V1. Project V2 hiện tại chưa được tự lưu.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={reconsiderMigration}>Suy nghĩ lại</Button>
+          <Button type="button" variant="outline" onClick={startFreshWithoutMigration}>Bắt đầu lại với project V2 mới</Button>
+        </div>
+      </>}
+      {bootstrapState===BOOTSTRAP_FAILED&&<>
+        <p className="error">Không đọc được phiên đã lưu: {bootstrapError}</p>
+        <p className="hint">Dữ liệu trong trình duyệt được giữ nguyên. Thử lại, hoặc bắt đầu lại với project V2 mới.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={()=>void runBootstrap(()=>false)}>Thử lại</Button>
+          <Button type="button" variant="outline" onClick={startFreshWithoutMigration}>Bắt đầu lại</Button>
+        </div>
+      </>}
+      {bootstrapState===BOOTSTRAP_READY&&migration?.canRetryMediaCopy&&<>
+        <p className="hint">Một số media V1 chưa sao chép được do hết dung lượng. Project và metadata đã chuyển sang V2; hãy chọn lại file cho các mục còn thiếu.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={()=>void retryMigration()}>Thử sao chép lại media V1</Button>
+        </div>
+      </>}
+    </div>}
     <main className="workspace" data-layout={desktopWorkspace?'panels':'stacked'}>
       {desktopWorkspace ? (
         <ResizablePanelGroup orientation="vertical" id="workspace-rows" groupRef={verticalGroupRef} onLayoutChanged={saveVerticalLayout} className="min-h-0 flex-1">

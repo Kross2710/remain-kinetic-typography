@@ -15,7 +15,7 @@ import {FPS,type Cue} from '../project.mjs';
 import {BACKGROUND_EFFECT_LABELS,type BackgroundEffect,type BackgroundEffectKind} from '../background-effects.mjs';
 import {type TemplateId} from '../style-templates.mjs';
 import type {EffectCategory} from '../effect-registry.mjs';
-import {QUOTA_NOTICE} from '../session.mjs';
+import {QUOTA_NOTICE_V2} from '../session-v2.mjs';
 import {EFFECT_CATEGORY_LABELS,EFFECT_GROUP_LABELS,effectCatalog,templateCards} from '../library-catalog.mjs';
 import './library-dock.css';
 
@@ -61,6 +61,11 @@ export type LibraryDockProps={
   effectPreset?:TemplateId;
   templateCustomized?:boolean;
   sessionUnavailable?:boolean;
+  /** Project file import/export stays unavailable until Task 6A.3. */
+  fileIOUnavailable?:boolean;
+  /** An archived `legacy-v1-backup` record actually exists in the V2 session store. */
+  hasLegacyBackup?:boolean;
+  onExportLegacyBackup?:()=>void;
   typedEffects?:{enabled:boolean;lineAvailable:boolean;apply:(category:EffectCategory,id:string,scope:'project'|'line',hookEntrance?:boolean)=>void};
   onApplyTemplate:(id:TemplateId)=>void;
   backgroundEffects:readonly BackgroundEffect[];
@@ -302,18 +307,20 @@ function ProjectCategory({p}:{p:LibraryDockProps}) {
   if(missingClips)missing.push(`${missingClips} clip video`);
   return (
     <section className="panel">
-      <p className="subtle">{p.sessionUnavailable?'Bản thử V2 chỉ lưu trong bộ nhớ':p.savedAt?`đã tự lưu lúc ${new Date(p.savedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</p>
+      <p className="subtle">{p.sessionUnavailable?'chưa tự lưu — phiên đang chờ':p.savedAt?`đã tự lưu lúc ${new Date(p.savedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</p>
       <div className="library-project-actions">
-        {!p.sessionUnavailable&&<><Button type="button" variant="outline" onClick={p.onSaveProject}>Lưu project</Button>
+        {!p.fileIOUnavailable&&<><Button type="button" variant="outline" onClick={p.onSaveProject}>Lưu project</Button>
         <label className="filebutton">Nạp project<input id="lib-project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)p.onLoadProject(file);}}/></label></>}
+        {p.hasLegacyBackup&&<Button type="button" variant="outline" onClick={p.onExportLegacyBackup} title="Tải bản sao lưu JSON của project V1 cũ (không chứa nhạc và video)">Tải bản sao lưu V1</Button>}
         <Button type="button" variant="outline" onClick={p.onRestartSession}>Bắt đầu lại</Button>
         {p.desktop&&<Button type="button" variant="outline" onClick={p.onResetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}
       </div>
-      {p.sessionUnavailable?<p className="hint">Chưa hỗ trợ lưu, mở project hoặc tự lưu.</p>:<>
-      <p className="hint">File .json xuất theo định dạng project V1 hiện tại; file không chứa nhạc và video.</p>
-      <p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất cùng nhạc và video trong trình duyệt.</p></>}
+      {p.fileIOUnavailable?<p className="hint">Chưa hỗ trợ tải/xuất file project — tính năng này sẽ có ở Task 6A.3.</p>:<>
+      <p className="hint">File .json xuất theo định dạng project V1 hiện tại; file không chứa nhạc và video.</p></>}
+      {p.sessionUnavailable?<p className="hint">Studio chưa tự lưu cho tới khi phiên và quyết định chuyển V1 được hoàn tất.</p>:<p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất cùng nhạc và video trong trình duyệt.</p>}
+      {p.hasLegacyBackup&&<p className="hint">Bản sao lưu V1 chỉ là JSON của project cũ, không phải bản sao lưu đầy đủ nhạc và video.</p>}
       {missing.length>0&&<p className="error" role="status">Thiếu media: {missing.join(' · ')}.</p>}
-      {p.quota&&<p className="error" role="status">{QUOTA_NOTICE}</p>}
+      {p.quota&&<p className="error" role="status">{QUOTA_NOTICE_V2}</p>}
     </section>
   );
 }
