@@ -30,6 +30,21 @@ test('right-edge trim moves the next cue start and preserves valid word timing',
   assert.throws(()=>timeline.trimCue(cues,2,9,10));
 });
 
+test('an off-preview next cue cannot let a visible cue move or trim past duration', () => {
+  const extended=[cues[0],{...cues[1],words:cues[1].words.map(({confirmed,...w})=>w)},{...cues[2],start:12,words:[{text:'five',start:12}]}];
+  assert.throws(()=>timeline.moveCue(extended,1,10,10));
+  assert.throws(()=>timeline.trimCue(extended,0,10,10));
+  assert.equal(timeline.moveCue(extended,1,8.5,10)[1].start,8.5);
+  assert.equal(timeline.trimCue(extended,0,9,10)[1].start,9);
+});
+
+test('trimming refuses to silently retime a confirmed first word', () => {
+  const confirmed=[cues[0],{...cues[1],words:[{...cues[1].words[0],confirmed:true},cues[1].words[1]]},cues[2]];
+  assert.throws(()=>timeline.trimCue(confirmed,0,3.5,10));
+  assert.throws(()=>timeline.trimCue(confirmed,0,4.5,10));
+  assert.equal(timeline.trimCue(confirmed,0,4,10),confirmed);
+});
+
 test('split at a word boundary preserves word marks and cue effect', () => {
   const source=[{...cues[0],effect:{preset:'classic'}},...cues.slice(1)];
   const split=timeline.splitCue(source,0,1);
