@@ -119,6 +119,12 @@ async function probeMedia(kind:MediaKind,file:File):Promise<LocalMedia> {
   } catch(error){URL.revokeObjectURL(src);throw error;}
   finally {probe.onloadedmetadata=null;probe.onerror=null;probe.removeAttribute('src');probe.load();}
 }
+// Compare the durable payload, not the envelope timestamp or the preview projection.
+function persistenceKey(record:V2Snapshot['record'],media:V2Snapshot['media'],clips:V2Snapshot['clips']) {
+  return JSON.stringify([record.json,record.view?.pxPerSec,record.view?.scrollX,
+    media.audio?.version,media.video?.version,Object.keys(clips).sort().map(id=>[id,clips[id].version])]);
+}
+const EMPTY_SECTIONS:SongSection[]=[];
 /**
  * Task 6A.2: the ordinary runtime is V2. The V1 file-import/export and V1 effect-editor
  * paths are kept only as compatibility/rollback reference; they stay unreachable until
@@ -179,7 +185,7 @@ export default function Studio() {
   const webMatch=style?style.strategy==='web-match':effect.preset==='web-match';
   const timedBackgroundAvailable=Boolean(v2)||!webMatch;
   const wide=v2?v2.width===1280:legacyWide;
-  const sections=v2?(v2.sections ?? []):legacySections;
+  const sections=v2?(v2.sections ?? EMPTY_SECTIONS):legacySections;
   const showSections=v2?v2.showSections===true:legacyShowSections;
   const undoable=isEditorV2(editor)?canUndoV2(editor):canUndo(editor);
   const redoable=isEditorV2(editor)?canRedoV2(editor):canRedo(editor);
@@ -372,7 +378,9 @@ export default function Studio() {
   const canReplay=Boolean(cue && cue.start<duration);
 
   const trackWidth=()=>timelineViewport.current?.clientWidth ?? 0;
-  const fitTimeline=()=>{
+  const viewTouched=useRef(false);
+  const fitTimeline=(manual=true)=>{
+    viewTouched.current=manual;
     timelineFitted.current=true;
     setView(createView(duration,trackWidth()));
   };
@@ -382,16 +390,20 @@ export default function Studio() {
     if (saved) {
       timelineFitted.current=false;
       setView(clampView(saved,{duration,viewportWidth:trackWidth()}));
-    } else fitTimeline();
+    } else fitTimeline(false);
   });
   const zoomTimeline=(factor:number,anchorTime?:number)=>{
     const viewportWidth=trackWidth();
     const options={factor,duration,viewportWidth,anchorTime:anchorTime ?? time};
     if (zoomView(view,options)===view) return;
     timelineFitted.current=false;
+    viewTouched.current=true;
     setView(current=>zoomView(current,options));
   };
-  const scrollTimeline=(scrollX:number)=>setView(current=>current.scrollX===scrollX?current:{...current,scrollX});
+  const scrollTimeline=(scrollX:number)=>{
+    if(scrollX!==view.scrollX)viewTouched.current=true;
+    setView(current=>current.scrollX===scrollX?current:{...current,scrollX});
+  };
   const resizeTimeline=useEffectEvent((width:number)=>{
     setTimelineWidth(width);
     if (timelineFitted.current) setView(createView(duration,width));
@@ -796,13 +808,17 @@ export default function Studio() {
   const persistedMedia={audio:audio?.file.name ?? expectedMedia.audio,video:videoMode?null:video?.file.name ?? expectedMedia.video};
   // Keep only a change token in the save bookkeeping, not a second cache of Files.
   const sessionContent=useMemo(()=>Symbol('session content'),
-    [project,cues,sections,renderMode,rangeStart,rangeEnd,audio,video,expectedMedia,currentSources]);
-  const lastSave=useRef<{content:typeof sessionContent;applied:number;writeId:string|null}>({content:sessionContent,applied:0,writeId:null});
-  const savingContent=useRef<typeof sessionContent|null>(null);
-  const supersededContent=useRef<typeof sessionContent|null>(null);
+    [canonicalProject,audio,video,videoMode,expectedMedia,currentSources]);
+  const lastSave=useRef({content:sessionContent,applied:0,writeId:null as string|null,key:''});
+  const writer=useRef({running:false,pending:false,conflict:false});
+  const [saveState,setSaveState]=useState<'idle'|'pending'|'failed'|'conflict'>('idle');
   useLayoutEffect(()=>{
-    if(lastSave.current.applied!==sessionApplied)lastSave.current={...lastSave.current,content:sessionContent,applied:sessionApplied};
+    if(lastSave.current.applied!==sessionApplied){
+      lastSave.current={...lastSave.current,content:sessionContent,applied:sessionApplied};
+      viewTouched.current=false;
+    }
   },[sessionApplied,sessionContent]);
+
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
   const canExport=!exportUnavailable;
   function saveProject() {
@@ -960,7 +976,8 @@ export default function Studio() {
     restoredView.current=snapshot.record.view;
     // Step 3: the CAS baseline is the writeId the store actually holds, so the first
     // edit after a restore is rejected when another tab won the race in the meantime.
-    lastSave.current={...lastSave.current,writeId:snapshot.writeId ?? null};
+    lastSave.current={...lastSave.current,writeId:snapshot.writeId ?? null,
+      key:persistenceKey(snapshot.record,snapshot.media,snapshot.clips)};
     // The layout effect only re-fits on a duration change, and a lyrics-only
     // session (or a clip of the same length) does not change it: bump the
     // effect so the saved zoom is applied now instead of on the next fit.
@@ -973,39 +990,62 @@ export default function Studio() {
     resetPlayhead();setFollowing(true);
   });
 
-  const persistSession=useEffectEvent(async ()=>{
+  // One writer per mounted editor. A pending request is a wake-up, not a
+  // captured snapshot: each pass reads the newest committed React render.
+  const writeLatest=useEffectEvent(async ()=>{
     const db=sessionDb.current;
-    // Step 4: only the canonical document is persisted — never the playback-only
-    // projection, the transient export range, or a perspective draft. A missing
-    // canonical project means bootstrap has not settled, so nothing is written.
-    if(!db||!sessionReady||!persistEnabled||!canonicalProject||sessionRestoring.current||savingContent.current===sessionContent||supersededContent.current===sessionContent)return;
+    const queue=writer.current;
+    if(!db||!sessionReady||!persistEnabled||!canonicalProject||sessionRestoring.current||queue.conflict)return;
+    if(lastSave.current.content===sessionContent&&!viewTouched.current)return;
     const generation=projectGeneration.current;
-    savingContent.current=sessionContent;
-    try {
-      // Step 3: the document keeps its own duration and lyric clock even when the
-      // bound media is shorter; `renderRange` is omitted so the canonical value wins.
-      const record=buildSessionRecordV2({project:canonicalProject,length:canonicalProject.durationInFrames,media:persistedMedia,view,savedAt:Date.now()});
-      const clips=Object.fromEntries(Object.entries(currentSources).map(([id,source])=>[id,storeMedia(source)]));
-      // Step 3: a rejected write is a concurrent winner, not a retry opportunity —
-      // re-sending with a newer writeId would silently clobber the other tab. The
-      // baseline is always the last writeId this tab observed (`null` = no record yet).
-      const outcome=await saveSessionV2(db,{record,clips,expectedWriteId:lastSave.current.writeId,
-        media:{audio:audio?storeMedia(audio):null,video:videoMode||!video?null:storeMedia(video)}});
-      if(generation!==projectGeneration.current)return;
-      if(!outcome.committed){supersededContent.current=sessionContent;return;}
-      lastSave.current={content:sessionContent,applied:sessionApplied,writeId:outcome.writeId};
-      setSessionSavedAt(outcome.record.savedAt);
-      if(outcome.quotaExceeded)setSessionQuota(true);
-    } catch {
-      // A failed autosave must never interrupt editing: the last good session stays.
-    } finally {
-      if(savingContent.current===sessionContent)savingContent.current=null;
+    const record=buildSessionRecordV2({project:canonicalProject,length:canonicalProject.durationInFrames,media:persistedMedia,view,savedAt:Date.now()});
+    const clips=Object.fromEntries(Object.entries(currentSources).map(([id,source])=>[id,storeMedia(source)]));
+    const media={audio:audio?storeMedia(audio):null,video:videoMode||!video?null:storeMedia(video)};
+    // Filename equality is insufficient; savedAt and UI-only state are not revisions.
+    const key=persistenceKey(record,media,clips);
+    if(key===lastSave.current.key){
+      lastSave.current.content=sessionContent;
+      setSaveState('idle');
+      return;
     }
+    setSaveState('pending');
+    const outcome=await saveSessionV2(db,{record,clips,media,expectedWriteId:lastSave.current.writeId});
+    if(!outcome.committed){
+      queue.conflict=true;
+      queue.pending=false;
+      setSaveState('conflict');
+      return;
+    }
+    // Even a pre-reset transaction can commit. Its ID and key track durable storage,
+    // but its timestamp, content token and warnings do not belong to the reset.
+    lastSave.current={...lastSave.current,writeId:outcome.writeId,key};
+    if(generation!==projectGeneration.current)return;
+    lastSave.current.content=sessionContent;
+    setSessionSavedAt(outcome.record.savedAt);
+    setSessionQuota(outcome.quotaExceeded);
+    setSaveState('idle');
+  });
+  const persistSession=useEffectEvent(async ()=>{
+    const queue=writer.current;
+    if(queue.conflict)return;
+    queue.pending=true;
+    if(queue.running)return;
+    queue.running=true;
+    try {
+      while(queue.pending&&!queue.conflict){
+        queue.pending=false;
+        try {await writeLatest();}
+        catch {setSaveState('failed');}
+      }
+    } finally {queue.running=false;}
   });
 
   function restartSession(mode:'demo'|'video'='demo') {
     if(mode==='video'&&(undoable||videoTrack?.length||audio||video||missingMedia)&&!window.confirm('Tạo project video mới và thay phiên hiện tại? Bản tự lưu V2 đang giữ sẽ bị thay thế.'))return;
     ++projectGeneration.current;setReadingClips(false);
+    writer.current.pending=false;
+    window.clearTimeout(pendingAutosave.current);
+    viewTouched.current=false;
     setLegacyTiming(null);
     closePerspective();
     forgetJobIdV2();
@@ -1357,7 +1397,7 @@ export default function Studio() {
       onAddBackground={kind=>addBackground(kind,frame)}
       onRemoveBackground={id=>commitBackground((backgroundEffects??[]).filter(item=>item.id!==id))}
       onSeekBackground={startFrame=>seek(startFrame)}
-      savedAt={sessionSavedAt}
+      savedAt={saveState==='idle'?sessionSavedAt:null}
       quota={sessionQuota}
       desktop={desktopWorkspace}
       onResetLayout={resetLayout}
@@ -1441,7 +1481,7 @@ export default function Studio() {
           onRemoveSection={start=>setSections(previous=>previous.filter(s=>s.start!==start))} onSeekSection={start=>seek(start*FPS)}/>}
         </TabsContent>
         <TabsContent value="project" forceMount>
-        <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
+        <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{saveState==='idle'&&sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
           {!V1_LEGACY_UI_ENABLED?<>
           <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
           <p className="hint">Studio tự lưu project V2 cùng nhạc và video trong trình duyệt; reload trang không mất project.</p>
@@ -1561,6 +1601,13 @@ export default function Studio() {
           mount never shifts the controls beside it. */}
       {busy && !exportOpen && <Button ref={cancelRenderButton} type="button" variant="outline" className="px-3 min-[781px]:px-4" onClick={cancelRender}>Huỷ render</Button>}</div>
     </header>
+    {saveState==='conflict'&&<div className="panel" role="alert">
+      <p className="error">Phiên đã thay đổi ở tab khác. Thay đổi ở tab này chưa được lưu. Đã tạm dừng tự lưu.</p>
+      <Button type="button" variant="outline" onClick={()=>{
+        if(window.confirm('Bỏ mọi thay đổi chưa lưu ở tab này và tải phiên đã lưu?'))window.location.reload();
+      }}>Tải phiên đã lưu</Button>
+    </div>}
+    {saveState==='failed'&&<div className="panel" role="alert">Không thể tự lưu. Thay đổi vẫn còn ở tab này.</div>}
     {(bootstrapState!==BOOTSTRAP_READY||migrationDeclined||migration?.canRetryMediaCopy)&&<div className="panel" role="status" aria-live="polite" style={{gap:6}}>
       {bootstrapState===BOOTSTRAP_LOADING&&<p className="hint">Đang đọc phiên đã lưu trong trình duyệt…</p>}
       {bootstrapState===BOOTSTRAP_MIGRATING&&<p className="hint">Đang chuyển project V1 sang V2…</p>}
