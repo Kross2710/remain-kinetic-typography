@@ -436,3 +436,80 @@ test('K: after a budget timeout the slot is reusable on the first submission', a
   const next = await waitForStatus(base, nextJobId, 'failed');
   assert.match(next.error ?? '', /whole-job time budget/);
 });
+
+test('J: user cancel before budget expiry stays cancelled even if teardown outlasts the budget', async (t) => {
+  const renderEntered = Promise.withResolvers();
+  const base = await studio(t, {
+    jobBudgetMs: 400,
+    render: async ({signal}) => {
+      renderEntered.resolve(true);
+      await once(signal, 'abort');
+      await delay(500);
+      throw signal.reason;
+    },
+  });
+  const jobId = await startJob(base, form(project(30)));
+  await readyOrTimeout({ready: renderEntered.promise}, 5000, 'render start');
+  const response = await cancel(base, jobId);
+  assert.equal(response.status, 200, 'cancel before budget expiry must be accepted');
+  const job = await waitForStatus(base, jobId, 'cancelled');
+  assert.equal(job.error, undefined, 'an accepted cancellation must not turn into a budget failure');
+});
+
+test('J: budget expiry immediately closes cancellation before teardown finishes', async (t) => {
+  const abortedGate = Promise.withResolvers();
+  let releaseTeardown;
+  const teardownGate = new Promise((resolve) => { releaseTeardown = resolve; });
+  t.after(() => releaseTeardown());
+  const base = await studio(t, {
+    jobBudgetMs: 120,
+    render: async ({signal}) => {
+      await once(signal, 'abort');
+      abortedGate.resolve(true);
+      await teardownGate;
+      throw signal.reason;
+    },
+  });
+  const jobId = await startJob(base, form(project(30)));
+  await readyOrTimeout({ready: abortedGate.promise}, 5000, 'budget abort');
+  const response = await cancel(base, jobId);
+  assert.equal(response.status, 409, 'once budget expiry fires, cancel must be rejected rather than accepted as cancelling');
+  await response.json();
+  releaseTeardown();
+  const job = await waitForStatus(base, jobId, 'failed');
+  assert.match(job.error ?? '', /whole-job time budget/);
+});
+
+test('J: a delayed budget timer cannot allow a late publication claim', async (t) => {
+  const base = await studio(t, {
+    masterHooks: {onStage(stage, {job, signal}) {
+      if (stage !== 'before-publish') return;
+      // Model a deadline that has passed while its timer callback is pending.
+      // The timer remains scheduled at the original deadline, so only the
+      // synchronous publication boundary can observe this expiry.
+      job.budgetDeadlineMs = performance.now() - 1;
+      assert.equal(signal.aborted, false);
+    }},
+  });
+  const jobId = await startJob(base, form(project(3)));
+  const job = await waitForStatus(base, jobId, 'failed');
+  assert.match(job.error, /whole-job time budget/);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+  assert.ok(await startJob(base, form(project(3))), 'the render slot is immediately reusable');
+});
+
+test('J: a delayed budget timer cannot allow a late cancellation', async (t) => {
+  const held = hold('before-publish');
+  t.after(held.release);
+  const base = await studio(t, {masterHooks: {onStage: held.onStage}});
+  const jobId = await startJob(base, form(project(3)));
+  const {job, signal} = await readyOrTimeout(held, 8000, 'before-publish');
+  job.budgetDeadlineMs = performance.now() - 1;
+  assert.equal(signal.aborted, false);
+  const response = await cancel(base, jobId);
+  held.release();
+  assert.equal(response.status, 409);
+  const failed = await waitForStatus(base, jobId, 'failed');
+  assert.match(failed.error, /whole-job time budget/);
+  assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+});

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import http from 'node:http';
 import {once} from 'node:events';
-import {chmod, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
@@ -764,6 +764,26 @@ test('an interrupted full GET retains the export for a subsequent retry', async 
   await waitForGone(base, jobId);
 });
 
+test('completed export downloads under a dot-prefixed TMPDIR segment', async (t) => {
+  const previousTmpdir = process.env.TMPDIR;
+  const dotParent = await mkdtemp('/tmp/remain-studio-dotparent-');
+  const dotTmp = join(dotParent, '.dot-tmp');
+  await mkdir(dotTmp, {recursive: true});
+  process.env.TMPDIR = dotTmp;
+  t.after(async () => {
+    process.env.TMPDIR = previousTmpdir;
+    await rm(dotParent, {recursive: true, force: true});
+  });
+  const base = await studio(t, {render: writeNative});
+  const jobId = await startJob(base);
+  await waitFor(base, jobId, 'done');
+  const response = await fetch(`${base}/api/render/jobs/${jobId}/file`);
+  assert.equal(response.status, 200, 'dot-prefixed TMPDIR segments must not cause sendFile 404');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.ok(bytes.length > 0, 'downloaded master must contain MP4 bytes');
+  await waitForGone(base, jobId);
+});
+
 // --- Task 04: expected-audio validation ---------------------------------------
 // The composition — not the renderer's output — decides whether an export must
 // contain audio. A native render that silently drops required audio must fail
@@ -914,6 +934,37 @@ test('a legacy video with source audio rejects a silent native render', async (t
   const job = await waitFor(base, jobId, 'failed');
   assert.match(job.error, /missing the expected audio/i);
   assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+});
+
+test('legacy selected range only requires audio from overlapping media', async (t) => {
+  const video = await mediaBlob({frames: 30, withAudio: true});
+  const soundtrack = await wavBlob(2);
+  const cases = [
+    {name: 'exact end boundary', startFrame: 30, endFrame: 42},
+    {name: 'entirely off-range', startFrame: 36, endFrame: 48},
+    {name: 'one-frame overlap preserves AAC', startFrame: 29, endFrame: 41, nativeAudio: true},
+    {name: 'one-frame overlap requires audio', startFrame: 29, endFrame: 41, shouldFail: true},
+    {name: 'off-range video with soundtrack preserves AAC', startFrame: 36, endFrame: 48, audio: soundtrack, nativeAudio: true},
+    {name: 'off-range video with soundtrack requires audio', startFrame: 36, endFrame: 48, audio: soundtrack, shouldFail: true},
+  ];
+  for (const {name, startFrame, endFrame, audio, nativeAudio, shouldFail} of cases) {
+    await t.test(name, async (t) => {
+      const base = await studio(t, {render: nativeAudio ? writeNativeAudio : writeNative});
+      const jobId = await startJob(base, {
+        ...project, durationInFrames: 60, videoDurationInFrames: 30, renderRange: {startFrame, endFrame},
+      }, {video, audio});
+      if (shouldFail) {
+        const job = await waitFor(base, jobId, 'failed');
+        assert.match(job.error, /missing the expected audio/i);
+        assert.equal((await fetch(`${base}/api/render/jobs/${jobId}/file`)).status, 409);
+      } else {
+        await waitFor(base, jobId, 'done');
+        const info = await probeMaster(t, base, jobId);
+        const audioCodecs = info.streams.filter((stream) => stream.codec_type === 'audio').map((stream) => stream.codec_name);
+        assert.deepEqual(audioCodecs, nativeAudio ? ['aac'] : []);
+      }
+    });
+  }
 });
 
 test('mixed audio keeps the required audio through the upscale', async (t) => {

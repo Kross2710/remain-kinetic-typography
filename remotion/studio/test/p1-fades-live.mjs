@@ -131,16 +131,19 @@ try{
     const download=await fetch(`${base}/api/render/jobs/${jobId}/file`);
     assert.equal(download.status,200);
     const path=join(output,`${preset}.mp4`);await writeFile(path,Buffer.from(await download.arrayBuffer()));
-    const info=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,nb_frames','-of','json',path]));
-    const {width,height,nb_frames}=info.streams[0];
+    const info=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,nb_frames,color_transfer','-of','json',path]));
+    const {width,height,nb_frames,color_transfer}=info.streams[0];
     assert.equal(Number(nb_frames),frameCount);
     const y=Math.round(height*(preset==='hk97'?.85:.44));
     const h=Math.round(height*.13),w=Math.round(width*.8),x=Math.round(width*.1);
     const rgb=execFileSync('ffmpeg',['-v','error','-i',path,'-vf',`crop=${w}:${h}:${x}:${y}`,'-pix_fmt','rgb24','-f','rawvideo','pipe:1'],{maxBuffer:256*1024*1024});
     const stride=w*h*3;
     assert.equal(rgb.length/stride,frameCount);
+    const rec709Eotf=e=>e<0.081?e/4.5:((e+0.099)/1.099)**(1/0.45);
+    const srgbOetf=l=>l<=0.0031308?12.92*l:1.055*(l**(1/2.4))-0.055;
+    const toSrgb=Array.from({length:256},(_,v)=>color_transfer==='bt709'?Math.round(255*srgbOetf(rec709Eotf(v/255))):v);
     const mass=[];
-    for(let start=0;start<rgb.length;start+=stride){let total=0;for(let i=start;i<start+stride;i+=3)total+=Math.max(0,rgb[i]-90);mass.push(total);}
+    for(let start=0;start<rgb.length;start+=stride){let total=0;for(let i=start;i<start+stride;i+=3)total+=Math.max(0,toSrgb[rgb[i]]-90);mass.push(total);}
     const normal=slots.at(-1),normalPeak=Math.max(...mass.slice(normal.startFrame,normal.endFrame));
     assert.ok(normalPeak>1000);
     const profiles=[];

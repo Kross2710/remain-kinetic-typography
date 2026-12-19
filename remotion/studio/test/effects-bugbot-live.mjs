@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
-import {startStudioServer} from '../server.mjs';
+import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
 
 const line=(text,start,effect,hook=false)=>({text,start,words:[{text,start}],...(effect?{effect}:{}),...(hook?{hook:true}:{})});
 const cues=[line('First',0),line('Soak',1,undefined,true),line('Third',2)];
@@ -96,7 +96,7 @@ try{
     assert.deepEqual({codec_name,width,height,nb_frames},{codec_name:'h264',width:1920,height:1080,nb_frames:'2'});
     // Bring the native-resolution preview to the 1920x1080 master size with the
     // exact same filter the export uses, so the pixel comparison is apples-to-apples.
-    const upscaleTo1080=(path,target)=>execFileSync('ffmpeg',['-v','error','-y','-i',path,'-vf','scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black','-frames:v','1','-threads:v','1',target],{maxBuffer:16*1024*1024});
+    const upscaleTo1080=(path,target)=>execFileSync('ffmpeg',['-v','error','-y','-i',path,'-vf',upscaleVideoFilter({fullRange:true}),'-frames:v','1','-threads:v','1',target],{maxBuffer:16*1024*1024});
     const preview1080=join(out,`${label}-preview-1080.png`);
     upscaleTo1080(preview,preview1080);
     const rgb=file=>execFileSync('ffmpeg',['-v','error','-i',file,'-frames:v','1','-pix_fmt','rgb24','-threads:v','1','-f','rawvideo','-'],{maxBuffer:16*1024*1024});
