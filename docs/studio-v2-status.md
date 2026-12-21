@@ -1,6 +1,6 @@
 # REMAIN Studio V2 — Architecture Status & Phase 0 Baseline Report
 
-> **Branch:** `studio-v2-opencut-ui` · **Baseline SHA:** `fd835e8239f93abf7d3676d7dd0793da0fd42026` (`origin/dev`) · **Last Updated:** 2026-12-07
+> **Branch:** `studio-v2-opencut-ui` · **Baseline SHA:** `fd835e8239f93abf7d3676d7dd0793da0fd42026` (`origin/dev`) · **Last Updated:** 2026-12-21
 
 ---
 
@@ -397,3 +397,12 @@ Full evidence, inventories, the bootstrap/migration decision matrices, and the r
 - **Evidence:** baseline RED replay reproduced 9 of 11 cases (idle churn: 7 starts with identical JSON `349ba297…`; same-name replacement stored file A `33e872d0…` instead of B `cba7c1c0…`; overlap lost latest width 1280→720; reset resurrected cues; conflict invisible); `quota` and `delayedProbe` passed at baseline and are retained as controls, not claimed as reproduced defects. GREEN: R1 suite **11/11**; `studio:check` **394/394**; `session-v2.test.mjs` **11/11**; build PASS; V2 browser, F5b (8 scenarios), 6A.2 App (**11/11**) and 6A.1 editor suites exit 0; visual parity **12/12** `maxChannelDelta=0` against references reconstructed from `b74845a`. Original failure evidence preserved outside the worktree under `/home/kross/r1-evidence/`.
 - **Protected engine:** zero drift vs `fcb0174`; cumulative `319bb65..HEAD` shows only `session-v2.mjs` (+44/−1), the already-accepted F5b remediation.
 - **Not claimed:** independent storage acceptance re-run (remaining findings are R2/R3 scope); the original independent 6A.2 storage report was unrecoverable, so RED/GREEN were reconstructed from the brief and existing harnesses. Nothing pushed, merged or deployed; **independent storage acceptance is still mandatory before 6A.3.**
+
+---
+
+## 15. Task 6A.2-R2 — Migration Lifecycle, Session Replacement & Storage Recovery
+
+- **Local checkpoint:** `74ad7c00cb9a0420a46897bbfdad5433e7b63a83` → implementation `6041c976648e76d784d36d159931f920c2c8a1a3`. This follow-up commit records the [R2 report](./studio-v2-task-6a2-r2-report.md). No push, merge or deployment.
+- **Scope:** S03/S04 migrate against the R1 writer and locally owned CAS ID; dirty or in-flight edits settle before retry, and a foreign winner requires explicit recovery. S05 replaces project and media coherently, invalidating older file callbacks. S06 ordinary initialization has no legacy import capability; a raced terminal marker is not migration success. S07-B failed opens/readbacks keep autosave disabled, with an explicit storage retry that safely restores either the durable snapshot or an empty editor.
+- **Verification:** expanded real-App R2 suite **11/11** (exact baseline **1/11**, including one readback control); R1 **11/11**; standard **394/394**; F5b **8/8**; actual-App preview **12/12** with zero channel delta. All required gates exited zero. The media lifetime run used the V2-adapted harness, not the original V1 test. Evidence is outside the worktree at `/home/kross/r2-evidence/`.
+- **Protected engine:** no drift vs F5b, which remains the sole protected change since the engine anchor. R3 (S08/S09/S10), 6A.3, 6B and Phase 7 were not started; file I/O and MP4 remain disabled. **Formal independent storage acceptance remains mandatory.**
