@@ -119,8 +119,10 @@ export async function bootstrapV2Session({ indexedDB = globalThis.indexedDB } = 
       return { db, state: BOOTSTRAP_CONSENT, snapshot: null, migration, hasBackup };
     }
 
-    // Undecided and no legacy session: record the decision through the accepted path.
-    const outcome = await migrateV1SessionToV2({ indexedDB, v2Db: db });
+    // Record the no-legacy decision through the engine's CAS path, without giving
+    // that invocation access to V1. The earlier discovery is not import consent.
+    const noLegacyAccess = { databases: async () => [] };
+    const outcome = await migrateV1SessionToV2({ indexedDB: noLegacyAccess, v2Db: db });
     const settled = await loadSessionV2(db, { pruneOrphans: true });
     return {
       db,
@@ -156,10 +158,16 @@ export async function runV1Migration({
     estimateQuota,
     hooks,
   });
-  const snapshot = await loadSessionV2(v2Db, { pruneOrphans: true });
-  const [migration, backup] = await Promise.all([
-    readMigrationState(v2Db),
-    readLegacyV1Backup(v2Db),
-  ]);
-  return { outcome, snapshot, migration, hasBackup: Boolean(backup) };
+  try {
+    const snapshot = await loadSessionV2(v2Db);
+    const [migration, backup] = await Promise.all([
+      readMigrationState(v2Db),
+      readLegacyV1Backup(v2Db),
+    ]);
+    return { outcome, snapshot, migration, hasBackup: Boolean(backup), readbackFailed: false };
+  } catch {
+    // The transaction may already be durable. Give the caller its true outcome
+    // but no snapshot/ownership handoff until storage can be read again.
+    return { outcome, readbackFailed: true };
+  }
 }

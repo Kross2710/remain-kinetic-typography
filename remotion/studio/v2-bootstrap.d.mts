@@ -51,9 +51,13 @@ export declare function runV1Migration(options: {
     afterV1Read?: (migrated: unknown) => Promise<void> | void;
     beforeCommit?: (info: { metadataOnly: boolean }) => Promise<void> | void;
   };
-}): Promise<{
-  outcome: MigrateV1SessionOutcome;
-  snapshot: SessionSnapshotV2 | null;
-  migration: MigrationStateRecord | null;
-  hasBackup: boolean;
-}>;
+}): Promise<
+  | { outcome: MigrateV1SessionOutcome; readbackFailed: true }
+  | {
+      outcome: MigrateV1SessionOutcome;
+      readbackFailed: false;
+      snapshot: SessionSnapshotV2 | null;
+      migration: MigrationStateRecord | null;
+      hasBackup: boolean;
+    }
+>;
