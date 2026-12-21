@@ -819,7 +819,9 @@ export default function Studio() {
       return [...previous.filter(s=>s.start!==start),{start,kind}].sort((a,b)=>a.start-b.start);
     });
   }
-  const persistedMedia={audio:audio?.file.name ?? expectedMedia.audio,video:videoMode?null:video?.file.name ?? expectedMedia.video};
+  // Tri-state: a bound file wins, then the persisted name; an absent attachment
+  // stays absent (undefined) and is never normalized into an explicit removal.
+  const persistedMedia={audio:audio?.file.name ?? expectedMedia.audio,video:video?.file.name ?? expectedMedia.video};
   // Keep only a change token in the save bookkeeping, not a second cache of Files.
   const sessionContent=useMemo(()=>Symbol('session content'),
     [canonicalProject,audio,video,videoMode,expectedMedia,currentSources]);
@@ -990,7 +992,9 @@ export default function Studio() {
   const applySession=useEffectEvent((snapshot:V2Snapshot)=>{
     const loaded=parseProjectFileV2(snapshot.record.json);
     invalidateSessionWork();
-    setExpectedMedia({audio:loaded.media.audio ?? null, video:loaded.media.video ?? null});
+    // Preserve the engine's tri-state: absent stays absent, null stays an
+    // explicit removal, and a string stays the persisted filename (S09).
+    setExpectedMedia({audio:loaded.media.audio, video:loaded.media.video});
     setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
     const sources=Object.fromEntries(Object.entries(snapshot.clips).map(([id,entry])=>[id,restoreMedia(entry)]));
     edit({type:'v2',action:{type:'reset',project:loaded},sources});
@@ -1271,8 +1275,11 @@ export default function Studio() {
       setBootstrapState(BOOTSTRAP_READY);
       setSessionReady(true);
       setSessionSavedAt(outcome.snapshot?.record.savedAt ?? null);
+      // MP4 render job restoration stays unavailable until Task 6A.3, matching
+      // exportClip's capability gate: a persisted job id must never touch the
+      // render API on boot while export is disabled.
       const jobId=readJobIdV2();
-      if(jobId && !isCancelled())void resumeRenderJob(jobId);
+      if(V1_LEGACY_UI_ENABLED && jobId && !isCancelled())void resumeRenderJob(jobId);
     } catch(error){
       sessionRestoring.current=false;
       if(!isCancelled()){
@@ -1472,7 +1479,7 @@ export default function Studio() {
       expectedAudio={expectedMedia.audio}
       expectedVideo={expectedMedia.video}
       videoMode={videoMode}
-      clips={videoTrack?.map(clip=>({id:clip.id,name:clip.name,seconds:clip.sourceFrames/FPS,muted:clip.muted,missing:missingSources.has(clip.mediaId)}))??[]}
+      clips={videoTrack?.map(clip=>({id:clip.id,mediaId:clip.mediaId,name:clip.name,seconds:clip.sourceFrames/FPS,muted:clip.muted,missing:missingSources.has(clip.mediaId)}))??[]}
       readingClips={readingClips}
       missingAudio={missingAudio}
       missingLegacyVideo={missingLegacyVideo}

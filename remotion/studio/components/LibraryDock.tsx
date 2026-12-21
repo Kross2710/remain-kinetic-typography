@@ -22,7 +22,7 @@ import './library-dock.css';
 export type LibraryCategory='media'|'lyrics'|'templates'|'effects'|'project';
 
 type MediaSummary={name:string;seconds:number}|null;
-export type LibraryClipRow={id:string;name:string;seconds:number;muted:boolean;missing:boolean};
+export type LibraryClipRow={id:string;mediaId:string;name:string;seconds:number;muted:boolean;missing:boolean};
 
 export type LibraryDockProps={
   category:LibraryCategory;
@@ -31,8 +31,8 @@ export type LibraryDockProps={
   onCollapse?:()=>void;
   audio:MediaSummary;
   video:MediaSummary;
-  expectedAudio:string|null;
-  expectedVideo:string|null;
+  expectedAudio?:string|null;
+  expectedVideo?:string|null;
   videoMode:boolean;
   clips:readonly LibraryClipRow[];
   readingClips:boolean;
@@ -162,7 +162,7 @@ function MediaCategory({p}:{p:LibraryDockProps}) {
             <span className="filename">{clip.name}</span>
             <span className="subtle library-row-meta">{clock(clip.seconds)}{clip.muted?' · tắt tiếng':''}{clip.missing?' · thiếu media':''}</span>
             <span className="library-row-actions">
-              <label className="filebutton">Chọn lại<input type="file" accept="video/*,.mp4,.mov,.webm,.mkv" disabled={p.readingClips} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)p.onChooseClips([file],clip.id);}}/></label>
+              <label className="filebutton">Chọn lại<input type="file" accept="video/*,.mp4,.mov,.webm,.mkv" disabled={p.readingClips} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)p.onChooseClips([file],clip.mediaId);}}/></label>
               <Button type="button" variant="outline" size="sm" onClick={()=>p.onRemoveClip(clip.id)}>Gỡ</Button>
             </span>
           </li>)}
