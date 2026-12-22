@@ -284,7 +284,8 @@ export default function Studio() {
   const videoMode=videoTrack!==undefined;
   const missingSources=useMemo(()=>new Set((videoTrack ?? []).filter(clip=>!Object.prototype.hasOwnProperty.call(sources,clip.mediaId)).map(clip=>clip.mediaId)),[videoTrack,sources]);
   const missingAudio=Boolean(expectedMedia.audio&&!audio);
-  const missingLegacyVideo=Boolean(!videoMode&&expectedMedia.video&&!video);
+  const missingBackground=Boolean(expectedMedia.video&&!video);
+  const missingLegacyVideo=!videoMode&&missingBackground;
   const missingMedia=missingAudio||missingLegacyVideo||missingSources.size>0;
   // The active media binding is not undoable. When present it limits the
   // playable window, not the document's intrinsic duration or lyric clock.
@@ -824,7 +825,7 @@ export default function Studio() {
   const persistedMedia={audio:audio?.file.name ?? expectedMedia.audio,video:video?.file.name ?? expectedMedia.video};
   // Keep only a change token in the save bookkeeping, not a second cache of Files.
   const sessionContent=useMemo(()=>Symbol('session content'),
-    [canonicalProject,audio,video,videoMode,expectedMedia,currentSources]);
+    [canonicalProject,audio,video,expectedMedia,currentSources]);
   const lastSave=useRef({content:sessionContent,applied:0,writeId:null as string|null,key:''});
   const writer=useRef({running:null as Promise<boolean>|null,pending:false,conflict:false});
   const [saveState,setSaveState]=useState<'idle'|'pending'|'failed'|'conflict'>('idle');
@@ -1034,7 +1035,8 @@ export default function Studio() {
     const generation=projectGeneration.current;
     const record=buildSessionRecordV2({project:canonicalProject,length:canonicalProject.durationInFrames,media:persistedMedia,view,savedAt:Date.now()});
     const clips=Object.fromEntries(Object.entries(currentSources).map(([id,source])=>[id,storeMedia(source)]));
-    const media={audio:audio?storeMedia(audio):null,video:videoMode||!video?null:storeMedia(video)};
+    // Track mode suppresses playback, not ownership. Null deletes the stored Blob.
+    const media={audio:audio?storeMedia(audio):null,video:video?storeMedia(video):null};
     // Filename equality is insufficient; savedAt and UI-only state are not revisions.
     const key=persistenceKey(record,media,clips);
     if(key===lastSave.current.key){
@@ -1482,7 +1484,7 @@ export default function Studio() {
       clips={videoTrack?.map(clip=>({id:clip.id,mediaId:clip.mediaId,name:clip.name,seconds:clip.sourceFrames/FPS,muted:clip.muted,missing:missingSources.has(clip.mediaId)}))??[]}
       readingClips={readingClips}
       missingAudio={missingAudio}
-      missingLegacyVideo={missingLegacyVideo}
+      missingLegacyVideo={missingBackground}
       onChooseMedia={(kind,file)=>void chooseMedia(kind,file)}
       onChooseClips={(files,relinkId)=>void chooseClips(files,relinkId)}
       onRemoveMedia={kind=>removeMedia(kind)}
@@ -1560,12 +1562,14 @@ export default function Studio() {
           <label htmlFor="audio-file">Chọn nhạc từ máy</label><Input id="audio-file" type="file" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseMedia('audio',file);}}/>
           {audio && <div className="flex min-w-0 items-center justify-between gap-2.5"><span className="filename">{audio.file.name}</span><Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('audio')}>Gỡ nhạc</Button></div>}
           {missingAudio&&<p className="hint">Thiếu nhạc: {expectedMedia.audio} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('audio')}>Bỏ nhạc thiếu</Button></p>}
-          {videoMode?<><label htmlFor="video-clips-file">Thêm clip video</label><Input id="video-clips-file" type="file" multiple disabled={readingClips} accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const files=Array.from(e.currentTarget.files ?? []);e.currentTarget.value='';void chooseClips(files);}}/>
-          <p className="hint">{videoTrack.length} clip · tối đa 100 MiB video mỗi project. Có thể bật tiếng riêng cho từng clip.</p></>:<>
+          {videoMode&&<><label htmlFor="video-clips-file">Thêm clip video</label><Input id="video-clips-file" type="file" multiple disabled={readingClips} accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const files=Array.from(e.currentTarget.files ?? []);e.currentTarget.value='';void chooseClips(files);}}/>
+          <p className="hint">{videoTrack.length} clip · tối đa 100 MiB video mỗi project. Có thể bật tiếng riêng cho từng clip.</p></>}
+          {(!videoMode||expectedMedia.video)&&<>
+          {videoMode&&<p className="hint">Video nền không phát khi dùng track video.</p>}
           <label htmlFor="video-file">Chọn video nền</label><Input id="video-file" type="file" accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void chooseMedia('video',file);}}/>
           {video && <div className="flex min-w-0 items-center justify-between gap-2.5"><span className="filename">{video.file.name}</span><Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Gỡ video</Button></div>}
-          {missingLegacyVideo&&<p className="hint">Thiếu video: {expectedMedia.video} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Bỏ video thiếu</Button></p>}
-          {video && <p className="hint">{audio?'Nhạc riêng thay âm thanh gốc của video.':'Đang dùng âm thanh gốc của video.'}</p>}</>}
+          {missingBackground&&<p className="hint">Thiếu video: {expectedMedia.video} <Button type="button" variant="outline" size="sm" onClick={()=>removeMedia('video')}>Bỏ video thiếu</Button></p>}
+          {!videoMode&&video && <p className="hint">{audio?'Nhạc riêng thay âm thanh gốc của video.':'Đang dùng âm thanh gốc của video.'}</p>}</>}
         </section>
         </TabsContent>
         <TabsContent value="lyrics" forceMount>

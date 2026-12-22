@@ -152,7 +152,7 @@ function MediaCategory({p}:{p:LibraryDockProps}) {
       {p.missingAudio&&<p className="hint">Thiếu nhạc: {p.expectedAudio} <Button type="button" variant="outline" size="sm" onClick={()=>p.onRemoveMedia('audio')}>Bỏ nhạc thiếu</Button></p>}
     </section>
     <section className="panel">
-      {p.videoMode?<>
+      {p.videoMode&&<>
         <label htmlFor="lib-clips-file">Thêm clip video</label>
         <Input id="lib-clips-file" type="file" multiple disabled={p.readingClips} accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const files=Array.from(e.currentTarget.files ?? []);e.currentTarget.value='';if(files.length)p.onChooseClips(files);}}/>
         <p className="hint">{p.clips.length} clip · tối đa 100 MiB video mỗi project. Có thể bật tiếng riêng cho từng clip.</p>
@@ -168,12 +168,14 @@ function MediaCategory({p}:{p:LibraryDockProps}) {
           </li>)}
         </ul>
         {p.attachmentLabel&&<Button type="button" variant="outline" size="sm" onClick={p.onToggleAttachment}>{p.attachmentLabel}</Button>}
-      </>:<>
+      </>}
+      {(!p.videoMode||p.expectedVideo)&&<>
+        {p.videoMode&&<p className="hint">Video nền không phát khi dùng track video.</p>}
         <label htmlFor="lib-video-file">Chọn video nền</label>
         <Input id="lib-video-file" type="file" accept="video/*,.mp4,.mov,.webm,.mkv" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)p.onChooseMedia('video',file);}}/>
         {p.video&&<div className="library-row"><span className="filename">{p.video.name}</span><span className="subtle library-row-meta">{clock(p.video.seconds)} · video nền</span><Button type="button" variant="outline" size="sm" onClick={()=>p.onRemoveMedia('video')}>Gỡ video</Button></div>}
         {p.missingLegacyVideo&&<p className="hint">Thiếu video: {p.expectedVideo} <Button type="button" variant="outline" size="sm" onClick={()=>p.onRemoveMedia('video')}>Bỏ video thiếu</Button></p>}
-        {p.video&&<p className="hint">{p.audio?'Nhạc riêng thay âm thanh gốc của video.':'Đang dùng âm thanh gốc của video.'}</p>}
+        {!p.videoMode&&p.video&&<p className="hint">{p.audio?'Nhạc riêng thay âm thanh gốc của video.':'Đang dùng âm thanh gốc của video.'}</p>}
       </>}
     </section>
   </>;
