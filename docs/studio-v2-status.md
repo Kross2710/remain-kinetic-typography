@@ -1,6 +1,6 @@
 # REMAIN Studio V2 — Architecture Status & Phase 0 Baseline Report
 
-> **Branch:** `studio-v2-opencut-ui` · **Baseline SHA:** `fd835e8239f93abf7d3676d7dd0793da0fd42026` (`origin/dev`) · **Last Updated:** 2026-12-21
+> **Branch:** `studio-v2-opencut-ui` · **Baseline SHA:** `fd835e8239f93abf7d3676d7dd0793da0fd42026` (`origin/dev`) · **Last Updated:** 2026-12-22
 
 ---
 
@@ -130,8 +130,8 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 4** | OpenCut-inspired 4-zone resizable shell & compact TopBar | **Complete** (`2ebe188`) — [studio-v2-phase-4-report.md](./studio-v2-phase-4-report.md) · [studio-v2-phase-4-plan.md](./studio-v2-phase-4-plan.md) |
 | **Phase 5** | Left Library dock — Media, Lyrics, Templates, Effects, Project (five categories; V1 backup export withheld per authorization) | **Complete** (`771f460`) — [studio-v2-phase-5-report.md](./studio-v2-phase-5-report.md) · [studio-v2-phase-5-plan.md](./studio-v2-phase-5-plan.md) |
 | **Phase 6A.1** | Canonical V2 editor + preview behind an isolated dev path | **Complete** (`7a55be3`) — [studio-v2-task-6a1-report.md](./studio-v2-task-6a1-report.md) |
-| **Phase 6A.2** | Ordinary-runtime V2 activation, gated V1→V2 migration consent, isolated session persistence | **Complete** (`b9e141f`) — [studio-v2-task-6a2-report.md](./studio-v2-task-6a2-report.md) · R1 ordering/ownership remediation in §14 |
-| **Phase 6A.3** | Project-file import/export and MP4 integration in the ordinary runtime | Pending — [studio-v2-phase-6a-plan.md](./studio-v2-phase-6a-plan.md) |
+| **Phase 6A.2** | Ordinary-runtime V2 activation, gated V1→V2 migration consent, isolated session persistence | **Complete** (`b9e141f`) — [studio-v2-task-6a2-report.md](./studio-v2-task-6a2-report.md) · R1–R4 in §§14–17; independent acceptance pending |
+| **Phase 6A.3** | Project-file import/export and MP4 integration in the ordinary runtime | **Blocked pending targeted R4 acceptance** — [studio-v2-phase-6a-plan.md](./studio-v2-phase-6a-plan.md) |
 | **Phase 6B** | Center Preview & Contextual Collapsible Composable Inspector | Pending |
 | **Phase 7** | Multi-track Timeline polish, debounced waveform, E2E updates, and final BT.709 1080p master verification | Pending |
 
@@ -417,3 +417,9 @@ Full evidence, inventories, the bootstrap/migration decision matrices, and the r
 - **Verification:** new R3 suite **8/8** (RED on untouched baseline: exactly the two controls pass, 6/8 fail with the intended assertions); `studio:check` **394/394**; `session-v2.test.mjs` **11/11**; build PASS; V2 browser, F5b **8/8**, 6A.1 editor, 6A.2 App **11/11**, R1, R2 **11/11**, V2-adapted media lifetime, preview isolation (6 shots) and app references **12/12** within tolerance — all twelve official gates exit zero. IndexedDB assertions read persisted records with SHA-256 blob hashes: relink changes only the relinked source's bytes/version, unrelated media and the record JSON stay identical across undo/redo and reload; omitted metadata is never republished or superseded. Evidence is outside the worktree at `/home/kross/r3-evidence/`; five non-gated suites that fail at baseline (`library-e2e`, `session-edge-e2e`, `media-e2e`, `session-e2e`, `legacy-media-e2e`) were attributed by baseline re-runs, left byte-identical and are not claimed as regressions or passes.
 - **Protected engine:** zero drift vs `fcb0174` over the literal protected paths; cumulative `319bb65..HEAD` shows only `session-v2.mjs` (+44/−1), the already-accepted F5b remediation. `session.d.mts` (type-only, outside the protected list) aligns with the engine's existing tri-state.
 - **Not claimed:** formal independent storage acceptance (pending; the original 6A.2 acceptance report is unrecoverable — reconstructed evidence only); the deferred suites remain deferred to 6A.3; file I/O and MP4 remain disabled. **Independent storage acceptance is still mandatory before 6A.3.**
+
+## 17. Task 6A.2-R4 — Dormant background-video ownership
+
+- **RA-01 (S09/S05):** independent re-acceptance requested changes at `ba181aabc2570c393486928e04d0051e90372694`. Local fix `4050360c82ed500a1c4ddf67d672a1917ab4c678` preserves bound video bytes and versions during track-mode autosaves without activating background playback. Named missing backgrounds now have explicit relink/removal controls.
+- **Verification:** R4 3/9 RED → 9/9 GREEN; durable 2/2, mixed 4/4, final independent harness 10/10, idle 2/2, preview 12/12 with zero channel delta. Check 394/394, build and required R1–R3 gates passed. Historical draft `cross.mjs` still fails its documented null-vs-omitted assertion (7/8); no engine change. [Report, evidence and handoff](./studio-v2-task-6a2-r4-report.md).
+- **Stop:** targeted independent acceptance remains mandatory. 6A.3 is blocked; project-file I/O and MP4 remain unavailable. No later phase authorized.
