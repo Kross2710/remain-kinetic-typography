@@ -525,7 +525,13 @@ const SCENARIOS = {
     const after = await changed(p,before,'dormant import');
     assert.equal(project(after).media.video,'bg-alpha.mp4','attachment metadata survives');
     assert.equal(after.v2.current.media.video,'bg-alpha.mp4');
-    assert.deepEqual(after.v2.current.supersededLegacyMedia,[],'F5b provenance untouched');
+    // Task 6A.3-A-R2-B (IA-02): an import is a replacement boundary, so the engine retires
+    // the previous document's owned recovery keys in the same transaction (approved design
+    // §2.3: unconditional `audio`/`video` plus every previous `clip:<mediaId>`). This
+    // document owns audio + video and no clips, so the boundary is exactly that pair. The
+    // set blocks legacy retry restoration only; it deletes no blob and blocks no relink.
+    assert.deepEqual(after.v2.current.supersededLegacyMedia,['audio','video'],
+      'the replacement boundary retires exactly the keys the previous document owned');
     await tab(p,'Project');
     await library(p).locator('p[role="status"]').filter({hasText:'bg-alpha.mp4'}).first().waitFor();
     assert.equal((await exportProject(p)).json.media.video,'bg-alpha.mp4');

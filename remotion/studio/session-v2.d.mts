@@ -128,6 +128,21 @@ export declare function saveSessionV2(
   },
 ): Promise<SaveOutcomeV2>;
 
+/**
+ * Task 6A.3-A-R2-B (IA-02): the same atomic save as `saveSessionV2`, plus retirement
+ * of the previous document's legacy recovery candidates inside the committed
+ * replacement transaction. Callers route it through their existing serialized writer.
+ */
+export declare function replaceProjectDocumentV2(
+  db: IDBDatabase,
+  options: {
+    record: SessionRecordV2;
+    media?: MediaInput;
+    clips?: Record<string, StoredMedia>;
+    expectedWriteId?: string | null;
+  },
+): Promise<SaveOutcomeV2>;
+
 export declare function loadSessionV2(
   db: IDBDatabase,
   options?: { pruneOrphans?: boolean },

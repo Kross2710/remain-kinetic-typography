@@ -245,8 +245,14 @@ async function putMedia(store, key, entry) {
  * Atomically saves a canonical V2 session and referenced Blobs into `remain-studio-v2`
  * using CAS `expectedWriteId` protection, version deduplication, V2-only orphan
  * pruning, and filename-preserving `QuotaExceededError` fallback.
+ *
+ * `projectReplacement: true` marks a committed canonical project-file replacement
+ * (Task 6A.3-A-R2-B, IA-02): inside the same transaction the legacy recovery
+ * candidates of the previous document are retired, so a pending V1 media copy can
+ * never be retried into the replacement project. The retry eligibility algorithm
+ * itself is unchanged.
  */
-export async function saveSessionV2(db, { record, media, clips, expectedWriteId }) {
+export async function saveSessionV2(db, { record, media, clips, expectedWriteId, projectReplacement = false }) {
   const parsedProject = parseProjectFileV2(record.json);
   const referencedClipIds = extractClipIds(parsedProject);
   const clipsProvided = clips !== undefined;
@@ -325,6 +331,31 @@ export async function saveSessionV2(db, { record, media, clips, expectedWriteId 
               supersededLegacyMedia.add(CLIP_PREFIX + id);
             }
           }
+        }
+      }
+      // IA-02 replacement boundary (authorized protected-engine exception): when a
+      // canonical project-file replacement commits, every legacy recovery candidate
+      // of the previous document is retired in this same transaction — including a
+      // metadata-only quota fallback and an identical document. The set is derived
+      // from the previous durable record and the pending migration state, never from
+      // the imported document or the visible clip rows, so a legacy Blob can never be
+      // retried into the replacement project. Only legacy kinds and keys the previous
+      // document or the migration actually owned are marked; unrelated future media
+      // stays eligible for an ordinary relink, which is not a retry.
+      if (projectReplacement) {
+        supersededLegacyMedia.add(MEDIA_KEYS.audio);
+        supersededLegacyMedia.add(MEDIA_KEYS.video);
+        const replacedProject = previous?.json ? parseProjectFileV2(previous.json) : null;
+        for (const id of extractClipIds(replacedProject ?? {})) {
+          supersededLegacyMedia.add(CLIP_PREFIX + id);
+        }
+        // Authoritative recovery candidates that no document exposes: clips the
+        // migration failed to copy and clips it reported missing.
+        for (const id of migration?.failedClipIds ?? []) {
+          supersededLegacyMedia.add(CLIP_PREFIX + id);
+        }
+        for (const id of migration?.missingMedia?.clipIds ?? []) {
+          supersededLegacyMedia.add(CLIP_PREFIX + id);
         }
       }
       const failedKinds = [];
@@ -420,6 +451,19 @@ export async function saveSessionV2(db, { record, media, clips, expectedWriteId 
     }
     return attemptWrite(true);
   }
+}
+
+/**
+ * Task 6A.3-A-R2-B (IA-02): the single engine entry point for a committed canonical
+ * project-file replacement. It performs exactly the work of `saveSessionV2` — same
+ * CAS, quota fallback, orphan pruning and atomic publication — inside one
+ * readwrite transaction, and additionally retires the previous document's legacy
+ * recovery candidates so they can never be copied into the replacement project.
+ * Callers must route the replacement through their existing serialized writer; this
+ * entry point never opens a second writer and never bypasses conflict handling.
+ */
+export async function replaceProjectDocumentV2(db, options) {
+  return saveSessionV2(db, { ...options, projectReplacement: true });
 }
 
 /**

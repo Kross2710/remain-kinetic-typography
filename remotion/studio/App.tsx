@@ -36,7 +36,7 @@ import {canRedo,canUndo,clampView,contentWidth,createEditor,createView,cuesToLrc
 // `storedLengthFrames`), and its import/export/reset entry points are no longer wired
 // into startup.
 import {storedLengthFrames,type MediaSnapshot,type StoredMedia} from './session.mjs';
-import {buildSessionRecordV2,forgetJobIdV2,loadSessionV2,QUOTA_NOTICE_V2,readJobIdV2,readLegacyV1Backup,rememberJobIdV2,saveSessionV2} from './session-v2.mjs';
+import {buildSessionRecordV2,forgetJobIdV2,loadSessionV2,QUOTA_NOTICE_V2,readJobIdV2,readLegacyV1Backup,rememberJobIdV2,replaceProjectDocumentV2,saveSessionV2} from './session-v2.mjs';
 import {BOOTSTRAP_CONSENT,BOOTSTRAP_FAILED,BOOTSTRAP_LOADING,BOOTSTRAP_MIGRATING,BOOTSTRAP_READY,bootstrapV2Session,runV1Migration} from './v2-bootstrap.mjs';
 import {clipSpans,moveClip,muteClip,removeClip,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
 import {formatEta} from './eta.mjs';
@@ -835,7 +835,7 @@ export default function Studio() {
   const sessionContent=useMemo(()=>Symbol('session content'),
     [canonicalProject,audio,video,expectedMedia,currentSources]);
   const lastSave=useRef({content:sessionContent,applied:0,writeId:null as string|null,key:''});
-  const writer=useRef({running:null as Promise<boolean>|null,pending:false,conflict:false});
+  const writer=useRef({running:null as Promise<boolean>|null,pending:false,conflict:false,replacement:false});
   const [saveState,setSaveState]=useState<'idle'|'pending'|'failed'|'conflict'>('idle');
   useLayoutEffect(()=>{
     if(lastSave.current.applied!==sessionApplied){
@@ -958,6 +958,10 @@ export default function Studio() {
       // A render job can never belong to a replaced document.
       forgetJobIdV2();
       resetPlayhead();setFollowing(true);
+      // IA-02: an accepted project file establishes a replacement ownership boundary.
+      // The intent rides the existing serialized writer — no second writer, no conflict
+      // bypass — so it survives pending-write coalescing and an in-flight ordinary save.
+      writer.current.replacement=true;
       requestSave();
       setNotice([
         `Đã nạp ${file.name}.`,
@@ -1074,6 +1078,9 @@ export default function Studio() {
     setReadingClips(false);
     closePerspective();
     writer.current.pending=false;
+    // A takeover (reset, restart, session apply) cancels a replacement intent that
+    // has not committed yet: only an explicit project-file import owns the boundary.
+    writer.current.replacement=false;
     window.clearTimeout(pendingAutosave.current);
   }
   const applySession=useEffectEvent((snapshot:V2Snapshot)=>{
@@ -1117,7 +1124,12 @@ export default function Studio() {
     const db=sessionDb.current;
     const queue=writer.current;
     if(!db||!sessionReady||!persistEnabled||!canonicalProject||sessionRestoring.current||queue.conflict)return false;
-    if(lastSave.current.content===sessionContent&&!viewTouched.current)return true;
+    // IA-02: a pending replacement owns the boundary, so neither dedup may skip it —
+    // an identical canonical import still has to retire the previous document's legacy
+    // recovery candidates. The intent lives on this same serialized queue, so it
+    // survives coalescing with a held or in-flight ordinary save.
+    const replacement=queue.replacement;
+    if(!replacement&&lastSave.current.content===sessionContent&&!viewTouched.current)return true;
     const generation=projectGeneration.current;
     const record=buildSessionRecordV2({project:canonicalProject,length:canonicalProject.durationInFrames,media:persistedMedia,view,savedAt:Date.now()});
     const clips=Object.fromEntries(Object.entries(currentSources).map(([id,source])=>[id,storeMedia(source)]));
@@ -1125,13 +1137,19 @@ export default function Studio() {
     const media={audio:audio?storeMedia(audio):null,video:video?storeMedia(video):null};
     // Filename equality is insufficient; savedAt and UI-only state are not revisions.
     const key=persistenceKey(record,media,clips);
-    if(key===lastSave.current.key){
+    if(!replacement&&key===lastSave.current.key){
       lastSave.current.content=sessionContent;
       setSaveState('idle');
       return true;
     }
     setSaveState('pending');
-    const outcome=await saveSessionV2(db,{record,clips,media,expectedWriteId:lastSave.current.writeId});
+    const outcome=replacement
+      ?await replaceProjectDocumentV2(db,{record,clips,media,expectedWriteId:lastSave.current.writeId})
+      :await saveSessionV2(db,{record,clips,media,expectedWriteId:lastSave.current.writeId});
+    // The intent is spent once an outcome exists. A throw keeps it pending so the next
+    // drain retries the replacement instead of silently downgrading it to an ordinary
+    // save that would leave the previous document's legacy recovery eligible.
+    if(replacement)queue.replacement=false;
     if(!outcome.committed){
       latchSessionConflict();
       return false;
