@@ -13,6 +13,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 import {startStudioServer} from '../server.mjs';
+import {parseProjectFileV2} from '../project-v2.mjs';
 import {
   dropDatabase,
   installQuotaInjector,
@@ -82,10 +83,34 @@ scenario('fresh profile initializes V2 and leaves V1 untouched', async ({page, o
   // The library keeps its default 'media' category, so the dock's own project control is not mounted here.
   assert.equal(await page.locator('.library').getAttribute('data-library-category'), 'media');
   assert.equal(await page.locator('#lib-project-file').count(), 0);
-  // Counted from the DOM rather than by role: the Inspector keeps every tab panel mounted but
-  // un-laid-out until its tab is activated, so role lookup reports 0 for a control that exists.
-  assert.equal(await page.locator('button', {hasText: 'Xuất MP4'}).count(), 0);
-  assert.equal(await page.locator('button', {hasText: 'Lưu project'}).count(), 1);
+  // Role-based assertions (IA-06 restoration): accessible names, never DOM-text counts. The
+  // Inspector keeps tab panels mounted but un-laid-out until the tab is activated, so the
+  // save control is discovered by role only after activation; the topbar MP4 hint is a span,
+  // so the MP4 guard stays a plain role query.
+  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 0);
+  await page.locator('aside.inspector').getByRole('tab', {name: 'Project'}).click();
+  assert.equal(await page.locator('aside.inspector').getByRole('button', {name: 'Xuất MP4'}).count(), 0);
+  assert.equal(await page.locator('aside.inspector').getByRole('button', {name: 'Lưu project'}).count(), 1);
+  // Operability: the save control produces a real canonical V2 download.
+  const downloading = page.waitForEvent('download');
+  await page.locator('aside.inspector').getByRole('button', {name: 'Lưu project'}).click();
+  const download = await downloading;
+  assert.equal(download.suggestedFilename(), 'remain-studio-project-v2.json');
+  const downloadedText = await readFile(await download.path(), 'utf8');
+  assert.doesNotThrow(() => parseProjectFileV2(downloadedText));
+  // Sensitivity control (IA-06): an aria-label-only regression button is invisible to
+  // DOM-text counting but visible to role queries — proving these assertions discriminate.
+  await page.evaluate(() => {
+    const b = document.createElement('button');
+    b.id = 'ia06-sensitivity-control';
+    b.setAttribute('aria-label', 'Xuất MP4');
+    document.body.appendChild(b);
+  });
+  assert.equal(await page.locator('button', {hasText: 'Xuất MP4'}).count(), 0,
+    'DOM-text counting cannot see aria-label-only controls');
+  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 1,
+    'role queries can');
+  await page.evaluate(() => document.getElementById('ia06-sensitivity-control')?.remove());
 
   // Persistence is enabled only after the bootstrap settled: the first real edit writes.
   await attach(page, audioA.bytes, 'song.wav');

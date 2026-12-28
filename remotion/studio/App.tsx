@@ -899,7 +899,17 @@ export default function Studio() {
     try {
       if(!canonicalProject) throw Error('Project chưa sẵn sàng để xuất.');
       const json=serializeProjectV2({project:canonicalProject,media:persistedMedia});
-      const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+      // IA-03: never export a file the App would refuse to import. Byte accounting uses
+      // the Blob's UTF-8 size (never string length); if the canonical pretty form exceeds
+      // the import limit, fall back to the canonically equal compact form of the same
+      // document — no fields are dropped, no lyrics are truncated. If even the compact
+      // form exceeds the limit, fail honestly without downloading an unusable file.
+      let blob=new Blob([json],{type:'application/json'});
+      if(blob.size>MAX_PROJECT_FILE_BYTES){
+        blob=new Blob([JSON.stringify(JSON.parse(json))],{type:'application/json'});
+        if(blob.size>MAX_PROJECT_FILE_BYTES)throw Error('Project vượt quá giới hạn 1 MiB nên không thể xuất file an toàn.');
+      }
+      const url=URL.createObjectURL(blob);
       const a=document.createElement('a');a.href=url;a.download='remain-studio-project-v2.json';a.click();
       window.setTimeout(()=>URL.revokeObjectURL(url),60000);
       setNotice('Đã xuất project V2 (.json). File chỉ chứa metadata; khi mở lại, hãy chọn lại nhạc và video từ máy.');
@@ -915,13 +925,23 @@ export default function Studio() {
   // republish media from the replaced document.
   async function loadProjectV2(file:File) {
     if(!V2_PROJECT_FILE_IO_ENABLED||storageOperation.current)return;
+    // IA-01: this read owns the document only until a newer operation takes over. The
+    // generation is captured before the asynchronous read; a release that lands after a
+    // reset, restart, session apply or newer import is stale — it neither applies nor
+    // publishes an obsolete error.
+    const generation=projectGeneration.current;
     setError('');
     ++pendingFileReads.current;
     let result:ReturnType<typeof parseAnyProjectFile>;
     try {
       if(file.size>MAX_PROJECT_FILE_BYTES) throw Error('File project tối đa 1 MiB.');
       result=parseAnyProjectFile(await file.text());
-    } catch(e){--pendingFileReads.current;setError(errText(e));return;}
+    } catch(e){
+      --pendingFileReads.current;
+      if(generation===projectGeneration.current)setError(errText(e));
+      return;
+    }
+    if(generation!==projectGeneration.current){--pendingFileReads.current;return;}
     try {
       const loaded=result.project;
       invalidateSessionWork();
