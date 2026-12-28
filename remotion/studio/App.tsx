@@ -20,8 +20,8 @@ import {useGroupRef,usePanelRef,type Layout,type LayoutChangedMeta} from 'react-
 import {LyricSyncPanel} from '@/components/LyricSyncPanel';
 import {EffectsPanel} from '@/components/EffectsPanel';
 import {EffectsPanelV2} from '@/components/EffectsPanelV2';
-import {canUndoV2,canRedoV2,createEditorV2,editorReducerV2,toProjectV2,type EditorActionV2,type EditorStateV2,type ProjectStylePatch} from './editor-v2.mjs';
-import {parseProjectFileV2,type ProjectV2} from './project-v2.mjs';
+import {canUndoV2,canRedoV2,createEditorV2,editorReducerV2,parseAnyProjectFile,toProjectV2,type EditorActionV2,type EditorStateV2,type ProjectStylePatch} from './editor-v2.mjs';
+import {parseProjectFileV2,serializeProjectV2,type ProjectV2} from './project-v2.mjs';
 import {cloneTemplateStyle,isTemplateCustomized,TEMPLATE_LABELS,type TemplateId} from './style-templates.mjs';
 import {validateSlotOverride,type EffectCategory} from './effect-registry.mjs';
 import {resolveCueStyle} from './style-resolve.mjs';
@@ -127,10 +127,18 @@ function persistenceKey(record:V2Snapshot['record'],media:V2Snapshot['media'],cl
 const EMPTY_SECTIONS:SongSection[]=[];
 /**
  * Task 6A.2: the ordinary runtime is V2. The V1 file-import/export and V1 effect-editor
- * paths are kept only as compatibility/rollback reference; they stay unreachable until
- * 6A.3 re-introduces file I/O on the canonical V2 document.
+ * paths are kept only as compatibility/rollback reference and stay unreachable: 6A.3-A
+ * introduced project-file I/O on the canonical V2 document through `V2_PROJECT_FILE_IO_ENABLED`
+ * below, and MP4 export plus render-job restoration stay behind this flag until 6A.3-B.
  */
 const V1_LEGACY_UI_ENABLED: boolean = false;
+/**
+ * Task 6A.3-A: the canonical V2 project-file capability. This is deliberately narrower
+ * than `V1_LEGACY_UI_ENABLED` — it turns on Import/Export of a version-2 project JSON
+ * file only. MP4 export, the export dialog and render-job restoration stay gated by
+ * `V1_LEGACY_UI_ENABLED` until Task 6A.3-B.
+ */
+const V2_PROJECT_FILE_IO_ENABLED: boolean = true;
 type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null};
 type RenderJobResponse={id:string;status:string;phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null;error?:string};
 const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
@@ -881,6 +889,64 @@ export default function Studio() {
       setNotice(`Đã nạp ${file.name}. ${loaded.media.audio||loaded.media.video?'Hãy chọn lại nhạc và video từ máy.':''}`);
     } catch(e){setError(errText(e));}
   }
+  // Task 6A.3-A: canonical V2 project-file export. The serialized document is the
+  // canonical editor snapshot (`toProjectV2(v2)`), never the playback projection, and the
+  // transient export-range inputs are UI-only — `renderRange` is left to the serializer's
+  // fallback onto the document's own committed range. Attachment metadata stays tri-state.
+  function saveProjectV2() {
+    if(!V2_PROJECT_FILE_IO_ENABLED)return;
+    setError('');setNotice('');
+    try {
+      if(!canonicalProject) throw Error('Project chưa sẵn sàng để xuất.');
+      const json=serializeProjectV2({project:canonicalProject,media:persistedMedia});
+      const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+      const a=document.createElement('a');a.href=url;a.download='remain-studio-project-v2.json';a.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+      setNotice('Đã xuất project V2 (.json). File chỉ chứa metadata; khi mở lại, hãy chọn lại nhạc và video từ máy.');
+    } catch(e){setError(errText(e));}
+  }
+  // Task 6A.3-A: canonical V2 project-file import. `parseAnyProjectFile` is the single
+  // version-aware loader — a version-1 file goes through the existing one-way migration,
+  // and the whole candidate is validated before any state is replaced. A rejected file
+  // leaves the current project, media, sources and history untouched and triggers no
+  // persistence write. An accepted one replaces the document through the same coherent
+  // boundary a session restore uses, keeping the writer's CAS baseline: a writeId is never
+  // read out of the file, and outstanding probes/file reads are invalidated so they cannot
+  // republish media from the replaced document.
+  async function loadProjectV2(file:File) {
+    if(!V2_PROJECT_FILE_IO_ENABLED||storageOperation.current)return;
+    setError('');
+    ++pendingFileReads.current;
+    let result:ReturnType<typeof parseAnyProjectFile>;
+    try {
+      if(file.size>MAX_PROJECT_FILE_BYTES) throw Error('File project tối đa 1 MiB.');
+      result=parseAnyProjectFile(await file.text());
+    } catch(e){--pendingFileReads.current;setError(errText(e));return;}
+    try {
+      const loaded=result.project;
+      invalidateSessionWork();
+      // Tri-state verbatim: absent stays absent, null stays an explicit removal, a string
+      // stays the recorded filename. A JSON file owns no media, so both local Files are
+      // detached and the existing missing-media controls report what must be relinked.
+      setExpectedMedia({audio:loaded.media.audio,video:loaded.media.video});
+      setLegacyTiming({length:loaded.durationInFrames,videoLength:loaded.videoDurationInFrames});
+      edit({type:'v2',action:{type:'reset',project:loaded},sources:{}});
+      setDraft(cuesToLrc(loaded.cues));
+      if(loaded.renderRange){setRenderMode('range');setRangeStart(String(loaded.renderRange.startFrame/FPS));setRangeEnd(String(loaded.renderRange.endFrame/FPS));}
+      else {setRenderMode('all');setRangeStart('0');setRangeEnd(null);}
+      setLocalMedia('audio',null,false);setLocalMedia('video',null,false);
+      // A render job can never belong to a replaced document.
+      forgetJobIdV2();
+      resetPlayhead();setFollowing(true);
+      requestSave();
+      setNotice([
+        `Đã nạp ${file.name}.`,
+        result.migrated?'File V1 đã được chuyển sang định dạng V2.':null,
+        result.warnings.length?result.warnings.join(' · '):null,
+        loaded.media.audio||loaded.media.video?'Hãy chọn lại nhạc và video từ máy.':null,
+      ].filter(Boolean).join(' '));
+    } finally {--pendingFileReads.current;}
+  }
   const showRenderJob=useEffectEvent((job:RenderJobResponse)=>{
     setRenderJob({phase:job.phase,progress:job.progress,renderedFrames:job.renderedFrames??null,
       totalFrames:job.totalFrames??null,etaMs:job.etaMs});
@@ -1510,7 +1576,7 @@ export default function Studio() {
       onApplyTemplate={applyTemplate}
       typedEffects={style?{enabled:!webMatch,lineAvailable:Boolean(cueV2),apply:changeSlot}:undefined}
       sessionUnavailable={!persistEnabled}
-      fileIOUnavailable={!V1_LEGACY_UI_ENABLED}
+      fileIOUnavailable={!V2_PROJECT_FILE_IO_ENABLED}
       hasLegacyBackup={hasLegacyBackup}
       onExportLegacyBackup={exportLegacyBackup}
       backgroundEffects={backgroundEffects??[]}
@@ -1523,8 +1589,8 @@ export default function Studio() {
       desktop={desktopWorkspace}
       onResetLayout={resetLayout}
       onRestartSession={()=>restartSession()}
-      onSaveProject={saveProject}
-      onLoadProject={file=>void loadProject(file)}
+      onSaveProject={saveProjectV2}
+      onLoadProject={file=>void loadProjectV2(file)}
     />
   );
   const viewerZone=(
@@ -1606,9 +1672,9 @@ export default function Studio() {
         <TabsContent value="project" forceMount>
         <section className="panel"><div className="section-bar"><h2>Project</h2><span className="subtle">{saveState==='idle'&&sessionSavedAt?`đã tự lưu lúc ${new Date(sessionSavedAt).toLocaleTimeString('vi-VN')}`:'chưa tự lưu'}</span></div>
           {!V1_LEGACY_UI_ENABLED?<>
-          <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
+          <div className="flex flex-wrap items-center gap-2">{V2_PROJECT_FILE_IO_ENABLED&&<><Button type="button" variant="outline" onClick={saveProjectV2}>Lưu project</Button><label className="filebutton">Nạp project<input id="project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void loadProjectV2(file);}}/></label></>}<Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
           <p className="hint">Studio tự lưu project V2 cùng nhạc và video trong trình duyệt; reload trang không mất project.</p>
-          <p className="hint">Chưa hỗ trợ tải/xuất file project — tính năng này sẽ có ở Task 6A.3.</p>
+          <p className="hint">{V2_PROJECT_FILE_IO_ENABLED?'File .json V2 để dành hoặc chuyển máy; nó không chứa nhạc và video, và file V1 được chuyển sang V2 khi nạp.':'Chưa hỗ trợ tải/xuất file project — tính năng này sẽ có ở Task 6A.3.'}</p>
           {sessionQuota && <p className="error" role="status">{QUOTA_NOTICE_V2}</p>}
           </>:<>
           <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={saveProject}>Lưu project</Button><label className="filebutton">Nạp project<input id="project-file" type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void loadProject(file);}}/></label><Button type="button" variant="outline" onClick={()=>restartSession()}>Bắt đầu lại</Button>{desktopWorkspace&&<Button type="button" variant="outline" onClick={resetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}</div>
@@ -1650,7 +1716,7 @@ export default function Studio() {
     <header className="topbar" inert={editorInert}>
       <div className="identity"><span className="mark" aria-hidden="true">R</span><div><h1>Remain Studio</h1><span>VIDEO CHỮ CHUYỂN ĐỘNG</span></div></div>
       <div className="toolbar min-w-0 flex-wrap justify-end"><Button type="button" variant="outline" disabled={busy||bootstrapState!==BOOTSTRAP_READY} onClick={()=>restartSession('video')}>Project video mới</Button><label>Khung hình<select value={wide?'wide':'tall'} onChange={e=>setWide(e.target.value==='wide')}><option value="tall">9:16 · Dọc</option><option value="wide">16:9 · Ngang</option></select></label>
-      {!V1_LEGACY_UI_ENABLED?<span className="hint">Chưa hỗ trợ lưu/mở project hoặc xuất MP4; tính năng này sẽ có ở Task 6A.3.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
+      {!V1_LEGACY_UI_ENABLED?<span className="hint">Chưa hỗ trợ xuất MP4; tính năng này sẽ có ở Task 6A.3-B.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
         if (busy) return;
         setExportError('');
         setExportOpen(open);

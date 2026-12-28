@@ -36,8 +36,9 @@ try {
   await page.goto(baseUrl);
   await page.locator('[data-composable-line]').first().waitFor({timeout:8000});
   await assertStores(page);
-  assert.equal(await page.locator('#project-file').count(),0);
-  assert.ok(await page.getByText('Chưa hỗ trợ lưu/mở project hoặc xuất MP4; tính năng này sẽ có ở Task 6A.3.').isVisible());
+  // Task 6A.3-A: canonical V2 project-file import/export is live; MP4 export stays deferred to 6A.3-B.
+  assert.equal(await page.locator('#project-file').count(),1);
+  assert.ok(await page.getByText('Chưa hỗ trợ xuất MP4; tính năng này sẽ có ở Task 6A.3-B.').isVisible());
   const aspect=page.locator('.topbar select');
   await aspect.selectOption('wide');
   await page.locator('.stage.wide').waitFor();
@@ -240,7 +241,7 @@ try {
   await legacy.target.getByRole('button',{name:'Hoàn tác',exact:true}).click();
   assert.equal(await legacy.target.locator('#timeline').getAttribute('max'),'29');
   assert.doesNotMatch(await inMemoryRange.innerText(),/10\.00s/);
-  // LRC is a lyrics edit, not a project-file import (which stays unavailable).
+  // LRC is a lyrics edit, not a canonical project-file import.
   await legacyInspector.getByRole('tab',{name:'Lời',exact:true}).click();
   await legacyInspector.locator('input[accept=".lrc,text/plain"]').setInputFiles({name:'synthetic.lrc',mimeType:'text/plain',buffer:Buffer.from('[00:00.00]Lời từ LRC')});
   await legacy.target.locator('[data-composable-line][aria-label="Lời từ LRC"]').waitFor();

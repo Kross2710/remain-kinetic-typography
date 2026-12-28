@@ -155,8 +155,12 @@ try {
     await page.goto(base);
     await page.locator('.library').waitFor();
     if(entry){
-      assert.equal(await page.locator('#project-file').count(),0,'file import must be unavailable in the V2 preview');
+      // Task 6A.3-A: the canonical V2 file-import control is live, but this case must reach the
+      // preview through the seeded session restore — never through a file import.
+      assert.equal(await page.locator('#project-file').count(),1,'canonical V2 project-file control is live');
       await waitBootstrap(page, BOOTSTRAP_READY);
+      const footerText=await page.evaluate(()=>document.querySelector('footer')?.textContent??'');
+      assert.equal(footerText.includes('Đã nạp'),false,'the preview reference must come from the seeded restore, not a file import');
     }else {
     // Wait for session bootstrap to settle (the first autosave is gated on it).
     await page.waitForFunction(() => {

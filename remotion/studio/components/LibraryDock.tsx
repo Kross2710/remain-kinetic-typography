@@ -61,7 +61,7 @@ export type LibraryDockProps={
   effectPreset?:TemplateId;
   templateCustomized?:boolean;
   sessionUnavailable?:boolean;
-  /** Project file import/export stays unavailable until Task 6A.3. */
+  /** Canonical V2 project-file import/export; App owns the capability gate. */
   fileIOUnavailable?:boolean;
   /** An archived `legacy-v1-backup` record actually exists in the V2 session store. */
   hasLegacyBackup?:boolean;
@@ -317,8 +317,8 @@ function ProjectCategory({p}:{p:LibraryDockProps}) {
         <Button type="button" variant="outline" onClick={p.onRestartSession}>Bắt đầu lại</Button>
         {p.desktop&&<Button type="button" variant="outline" onClick={p.onResetLayout} title="Khôi phục kích thước panel mặc định">Đặt lại bố cục</Button>}
       </div>
-      {p.fileIOUnavailable?<p className="hint">Chưa hỗ trợ tải/xuất file project — tính năng này sẽ có ở Task 6A.3.</p>:<>
-      <p className="hint">File .json xuất theo định dạng project V1 hiện tại; file không chứa nhạc và video.</p></>}
+      {p.fileIOUnavailable?<p className="hint">Chưa hỗ trợ tải/xuất file project.</p>:<>
+      <p className="hint">File .json theo định dạng project V2; file không chứa nhạc và video, và file V1 được chuyển sang V2 khi nạp.</p></>}
       {p.sessionUnavailable?<p className="hint">Studio chưa tự lưu cho tới khi phiên và quyết định chuyển V1 được hoàn tất.</p>:<p className="hint">Studio tự lưu lời, mốc từ, khổ khung, phạm vi xuất cùng nhạc và video trong trình duyệt.</p>}
       {p.hasLegacyBackup&&<p className="hint">Bản sao lưu V1 chỉ là JSON của project cũ, không phải bản sao lưu đầy đủ nhạc và video.</p>}
       {missing.length>0&&<p className="error" role="status">Thiếu media: {missing.join(' · ')}.</p>}

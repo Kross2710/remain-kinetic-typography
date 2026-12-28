@@ -77,11 +77,15 @@ scenario('fresh profile initializes V2 and leaves V1 untouched', async ({page, o
   assert.equal(state.v1.absent, true, 'the ordinary runtime must never create the legacy V1 database');
   assert.equal(state.v2.absent, false);
   assert.equal(state.v2.migration?.status, 'no-legacy-session');
-  // File import/export and MP4 export stay unavailable until Task 6A.3.
-  assert.equal(await page.locator('#project-file').count(), 0);
+  // Task 6A.3-A: canonical V2 project-file import/export is live; MP4 export stays deferred to 6A.3-B.
+  assert.equal(await page.locator('#project-file').count(), 1);
+  // The library keeps its default 'media' category, so the dock's own project control is not mounted here.
+  assert.equal(await page.locator('.library').getAttribute('data-library-category'), 'media');
   assert.equal(await page.locator('#lib-project-file').count(), 0);
-  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 0);
-  assert.equal(await page.getByRole('button', {name: 'Lưu project'}).count(), 0);
+  // Counted from the DOM rather than by role: the Inspector keeps every tab panel mounted but
+  // un-laid-out until its tab is activated, so role lookup reports 0 for a control that exists.
+  assert.equal(await page.locator('button', {hasText: 'Xuất MP4'}).count(), 0);
+  assert.equal(await page.locator('button', {hasText: 'Lưu project'}).count(), 1);
 
   // Persistence is enabled only after the bootstrap settled: the first real edit writes.
   await attach(page, audioA.bytes, 'song.wav');
