@@ -19,7 +19,6 @@ import {
   MEDIA_STORE as V1_MEDIA_STORE,
   SESSION_KEY as V1_SESSION_KEY,
   SESSION_STORE as V1_SESSION_STORE,
-  storedLengthFrames,
 } from './session.mjs';
 
 export const DB_NAME_V2 = 'remain-studio-v2';
@@ -185,7 +184,10 @@ export function buildSessionRecordV2({
   savedAt,
 }) {
   const effectiveCues = cues ?? project.cues;
-  const effectiveLength = storedLengthFrames({ length, cues: effectiveCues });
+  // IA-04: persist the validated canonical duration exactly. The legacy V1 `storedLengthFrames`
+  // expansion (`ceil(lastWordStart * FPS) + 1`) must not rewrite a valid canonical V2 document
+  // merely because it is persisted and reloaded; `project` is already a validated `ProjectV2`.
+  const effectiveLength = project.durationInFrames;
   const mediaSnapshot = mediaTriState(media);
   const json = serializeProjectV2({
     project: {
