@@ -113,6 +113,48 @@ const jsonFile = (json,name) => ({
   buffer: Buffer.from(typeof json === 'string' ? json : JSON.stringify(json,null,2)),
 });
 
+// ---- deterministic audit (import-while-save-in-flight) --------------------------
+// `commits` journals every committed `session/current` write; `holdNext` keeps the next such
+// write inside its still-open transaction (bounded expiry so a leaked hold can never wedge a
+// run). The scenario arms the hold, proves an actual IndexedDB readwrite transaction is
+// outstanding (`active===1`) while the import lands, then releases it.
+const auditScript = () => {
+  const w = window.audit = {commits:[],active:0,held:false,holdNext:false,expired:false};
+  const transaction = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (...args) {
+    const tx = transaction.apply(this,args);
+    if (this.name === 'remain-studio-v2' && tx.mode === 'readwrite') {
+      w.active++;
+      tx.addEventListener('complete', () => { w.active--; });
+      tx.addEventListener('abort', () => { w.active--; });
+    }
+    return tx;
+  };
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value,key) {
+    const req = put.call(this,value,key);
+    if (this.transaction.db.name === 'remain-studio-v2' && key === 'current') {
+      const commit = {id:value.writeId,doc:JSON.parse(value.json)};
+      this.transaction.addEventListener('complete', () => { w.commits.push(commit); });
+      if (w.holdNext) {
+        w.holdNext = false;
+        w.held = true;
+        const until = performance.now() + 8000;
+        const loop = () => {
+          if (!w.held) return;
+          if (performance.now() > until) { w.expired = true; this.transaction.abort(); return; }
+          this.get('current').onsuccess = loop;
+        };
+        loop();
+      }
+    }
+    return req;
+  };
+};
+const armHold = p => p.evaluate(() => { window.audit.holdNext = true; });
+const waitHeld = p => p.waitForFunction(() => window.audit.held, null, {timeout:8000});
+const releaseHold = p => p.evaluate(() => { window.audit.held = false; });
+
 // ---- session helpers -----------------------------------------------------------
 const project = state => JSON.parse(state.v2.current.json);
 const keys = state => [...state.v2.blobKeys].sort();
@@ -123,7 +165,11 @@ async function seedDoc(p, doc, {blobs={},clips={}}={}) {
     const v = await import('/session-v2.mjs');
     const file = value => ({name:value.name,version:value.version,seconds:2,
       blob:new Blob([Uint8Array.from(atob(value.bytesBase64), c=>c.charCodeAt(0))])});
-    const names = {audio:doc.media?.audio ?? null, video:doc.media?.video ?? null};
+    // Fixture fidelity (IA-05): an omitted attachment stays OMITTED at seed time — the record
+    // must carry own-`undefined` children exactly as the product's real algorithms would write.
+    // The former `?? null` normalized absent media into explicit nulls, so the suite verified
+    // its own fixture instead of the product's omitted→undefined path.
+    const names = {audio:doc.media?.audio, video:doc.media?.video};
     const db = await v.openStudioDbV2();
     try {
       const record = v.buildSessionRecordV2({project:doc,length:doc.durationInFrames,media:names});
@@ -134,6 +180,43 @@ async function seedDoc(p, doc, {blobs={},clips={}}={}) {
   },{doc,blobs,clips});
   assert.ok(result.committed && !result.quotaExceeded,`seed committed: ${JSON.stringify(result)}`);
   return result;
+}
+
+/**
+ * The expected own-property classification of a tri-state attachment value carried in a
+ * canonical document: `undefined` → 'own-undefined', `null` → 'own-null', string → 'name:<file>'.
+ */
+const triClass = value => value===undefined?'own-undefined':value===null?'own-null':`name:${value}`;
+
+/**
+ * Reads the raw IndexedDB session record's media tri-state IN PAGE and classifies each child
+ * as a bounded string: 'omitted' (no own key), 'own-undefined', 'own-null' or 'name:<file>'.
+ * The classification must happen in-page because structured cloning across the Playwright
+ * boundary cannot distinguish an omitted key from an own-`undefined` value — loose null
+ * equality on the cloned snapshot is exactly the blind spot IA-05 identified.
+ */
+async function rawMedia(p,label) {
+  const raw = await p.evaluate(async () => {
+    const v = await import('/session-v2.mjs');
+    const db = await v.openStudioDbV2();
+    try {
+      return await new Promise((resolve,reject) => {
+        const q = db.transaction(v.SESSION_STORE_V2).objectStore(v.SESSION_STORE_V2).get(v.SESSION_KEY_V2);
+        q.onerror = () => reject(q.error);
+        q.onsuccess = () => {
+          const r = q.result;
+          const media = r.media ?? {};
+          const prop = k => !Object.hasOwn(media,k) ? 'omitted'
+            : media[k] === undefined ? 'own-undefined'
+            : media[k] === null ? 'own-null' : `name:${media[k]}`;
+          resolve({id:r.writeId,container:Object.hasOwn(r,'media')?'own':'omitted',
+            audio:prop('audio'),video:prop('video')});
+        };
+      });
+    } finally { db.close(); }
+  });
+  console.log(JSON.stringify({label,raw}));
+  return raw;
 }
 
 async function snapshot(p,label) {
@@ -240,15 +323,24 @@ const SCENARIOS = {
     const after = await changed(p,before,'V2 import');
     assert.equal(project(after).version,2);
     assert.deepEqual(project(after),JSON.parse(oracle(DOC_B)));
-    // The imported document owns no attachment: neither name is set and no Blob survives.
-    assert.ok(after.v2.current.media.audio==null&&after.v2.current.media.video==null,
-      `no attachment survives: ${JSON.stringify(after.v2.current.media)}`);
+    // The imported document owns no attachment: the raw record keeps both children explicitly
+    // undefined (the tri-state snapshot of an absent media container), and no Blob survives.
+    // Own-property classification — the cloned snapshot cannot distinguish these (IA-05).
+    const importedRaw = await rawMedia(p,'valid-v2-import record');
+    assert.equal(importedRaw.id,after.v2.current.writeId,'raw record and snapshot agree');
+    assert.equal(importedRaw.container,'own','the durable record owns a media container');
+    assert.equal(importedRaw.audio,'own-undefined','an omitted attachment is own-undefined, not null');
+    assert.equal(importedRaw.video,'own-undefined','an omitted attachment is own-undefined, not null');
     assert.deepEqual(keys(after),[],'a JSON file owns no media');
     await p.reload();
     await waitBootstrap(p,'ready');
     const reloaded = await idle(p,'reload');
     assert.deepEqual(project(reloaded),JSON.parse(oracle(DOC_B)));
     assert.deepEqual(keys(reloaded),[],'the replacement survives a reload');
+    const reloadedRaw = await rawMedia(p,'valid-v2-import reloaded record');
+    assert.equal(reloadedRaw.id,reloaded.v2.current.writeId,'the reload did not rewrite the record');
+    assert.equal(reloadedRaw.audio,'own-undefined','the tri-state survives the reload verbatim');
+    assert.equal(reloadedRaw.video,'own-undefined','the tri-state survives the reload verbatim');
   },
 
   // §3 a version-1 file goes through the existing one-way migration.
@@ -427,37 +519,57 @@ const SCENARIOS = {
     const absent = {version:2,...base(cloneTemplateStyle('classic'),{durationInFrames:300})};
     const removed = {...absent,media:{audio:null,video:null}};
     const relinked = {...absent,media:{audio:'alpha.wav',video:null}};
-    const exported = [];
-    // Each case states the attachment tri-state the file must carry. With nothing attached the
-    // record's null form is what a reload restores, so an omitted `media` serializes as explicit
-    // nulls — a documented normalization, never a fabricated filename. The relinked case carries
-    // a real audio Blob so its recorded name is genuinely backed by bytes.
+    // Each case states the attachment tri-state the file must carry, as the exact own-property
+    // classification the raw record must hold at every checkpoint. An omitted `media` stays
+    // OMITTED: the record carries own-`undefined` children (mediaTriState always materializes
+    // both keys) and the file carries no `media` container at all. The former `?? null` seed
+    // normalization was the fixture defect behind IA-05 — it made the suite verify its own
+    // nulls instead of the product's omitted→undefined path. The relinked case carries a real
+    // audio Blob so its recorded name is genuinely backed by bytes.
     const cases = [
-      [absent,{audio:null,video:null},'omitted attachment metadata'],
+      [absent,{audio:undefined,video:undefined},'omitted attachment metadata'],
       [removed,{audio:null,video:null},'an explicit removal'],
       [relinked,{audio:'alpha.wav',video:null},'a relinked filename'],
     ];
-    for (const [doc,media,label] of cases) {
+    const exported = [];
+    for (const [index,[doc,media,label]] of cases.entries()) {
       await openSeedPage(p,origin);
       await seedDoc(p,doc,{blobs:media.audio?{audio:spec('alpha.wav',AUDIO)}:{}});
       await open(p,origin);
-      await idle(p,'tri-state seeded');
+      const before = await idle(p,`tri-state seeded ${index}`);
+      const seededRaw = await rawMedia(p,`tri-state seeded ${index}: ${label}`);
+      assert.equal(seededRaw.container,'own','the durable record always owns a media container');
+      assert.deepEqual([seededRaw.audio,seededRaw.video],
+        [triClass(media.audio),triClass(media.video)],`seeded record carries the ${label} tri-state`);
       const file = await exportProject(p);
       assert.equal(file.text,oracle(doc,media),`export of ${label}`);
       exported.push(file.text);
+      // The exported file imports back to exactly itself: verbatim tri-state, no Blob adopted.
+      await importProject(p,jsonFile(file.text,`tri-state-${index}.json`));
+      await waitFooter(p,'Đã nạp');
+      const settled = await changed(p,before,`tri-state import ${index}`);
+      assert.deepEqual(project(settled),JSON.parse(file.text));
+      assert.deepEqual(keys(settled),[],'a JSON file owns no media: no Blob survives the import');
+      const importedRaw = await rawMedia(p,`tri-state imported ${index}: ${label}`);
+      assert.equal(importedRaw.id,settled.v2.current.writeId,'raw record and snapshot agree');
+      assert.deepEqual([importedRaw.audio,importedRaw.video],
+        [triClass(media.audio),triClass(media.video)],`imported record carries the ${label} tri-state verbatim`);
+      // A reload restores the same record: same tri-state, raw record and snapshot still agree.
+      await p.reload();
+      await waitBootstrap(p,'ready');
+      const reloaded = await idle(p,`tri-state reloaded ${index}`);
+      assert.deepEqual(project(reloaded),JSON.parse(file.text));
+      const reloadedRaw = await rawMedia(p,`tri-state reloaded ${index}: ${label}`);
+      assert.equal(reloadedRaw.id,reloaded.v2.current.writeId,'raw record and snapshot agree after reload');
+      assert.deepEqual([reloadedRaw.audio,reloadedRaw.video],
+        [triClass(media.audio),triClass(media.video)],`reloaded record carries the ${label} tri-state`);
     }
-    assert.deepEqual(JSON.parse(exported[0]).media,{audio:null,video:null},
-      'omitted attachment metadata serializes as the record null form');
+    // The three portable forms stay distinct at file level: absent folds the container away,
+    // explicit nulls survive, and the string is a real backed filename.
+    assert.equal('media' in JSON.parse(exported[0]),false,
+      'omitted attachment metadata exports no media container at all');
     assert.deepEqual(JSON.parse(exported[1]).media,{audio:null,video:null},'null stays explicit');
     assert.deepEqual(JSON.parse(exported[2]).media,{audio:'alpha.wav',video:null},'string is the filename');
-    // Each of the three files imports back to exactly itself.
-    for (const [index,text] of exported.entries()) {
-      await importProject(p,jsonFile(text,`tri-state-${index}.json`));
-      await waitFooter(p,'Đã nạp');
-      const settled = await idle(p,`tri-state import ${index}`);
-      assert.deepEqual(project(settled),JSON.parse(text));
-      assert.deepEqual(settled.v2.current.media,JSON.parse(text).media ?? {audio:null,video:null});
-    }
   },
 
   // §5/§6 missing-media feedback, and relink writes back to the same mediaId.
@@ -488,25 +600,68 @@ const SCENARIOS = {
     assert.deepEqual(project(state).videoTrack,DOC_SHARED.videoTrack);
     assert.deepEqual(keys(state),['clip:shared-src'],'relink reuses the same mediaId slot');
     assert.equal(state.v2.blobHashes['clip:shared-src'].hash,sha(CLIP));
-    assert.deepEqual(state.v2.current.media,{audio:null,video:null});
+    // Clip relink never touches the audio/video attachment slots: DOC_SHARED carries no media,
+    // so the record keeps the document's own-undefined tri-state (the fixture defect used to seed
+    // explicit nulls here, which a cloned snapshot cannot even distinguish — IA-05).
+    const relinkedRaw = await rawMedia(p,'relink record');
+    assert.equal(relinkedRaw.id,state.v2.current.writeId,'raw record and snapshot agree');
+    assert.equal(relinkedRaw.audio,'own-undefined','a clip relink never touches the audio slot');
+    assert.equal(relinkedRaw.video,'own-undefined','a clip relink never touches the video slot');
     assert.ok(before.v2.current.writeId !== state.v2.current.writeId,'relink is a real commit');
+    // A fresh attachment version is asserted directly, not inferred: relinking the SAME mediaId
+    // slot with different bytes under the same filename must move the version and the stored
+    // hash, while the slot count, the track identity and every unrelated attachment stay put.
+    const firstVersion = state.v2.blobHashes['clip:shared-src'].version;
+    const firstHash = state.v2.blobHashes['clip:shared-src'].hash;
+    assert.ok(firstVersion,'the relink issues a real attachment version');
+    assert.equal(firstVersion,state.v2.current.attachmentVersions['clip:shared-src'],
+      'the registry version is the record version');
+    await library(p).locator('.library-list[aria-label="Clip video"] input[type="file"]').first()
+      .setInputFiles({name:'shared.mp4',mimeType:'video/mp4',buffer:VIDEO});
+    const relinked = await changed(p,state,'relink with new bytes');
+    const secondVersion = relinked.v2.blobHashes['clip:shared-src'].version;
+    const secondHash = relinked.v2.blobHashes['clip:shared-src'].hash;
+    assert.ok(secondVersion,'the second relink issues a version');
+    assert.notEqual(secondVersion,firstVersion,'a relink never reuses a prior attachment version');
+    assert.equal(secondVersion,relinked.v2.current.attachmentVersions['clip:shared-src'],
+      'the registry agrees with the record');
+    assert.equal(secondHash,sha(VIDEO),'new bytes under the same filename are stored');
+    assert.notEqual(secondHash,firstHash,'the stored bytes actually changed');
+    assert.deepEqual(keys(relinked),['clip:shared-src'],'still one shared mediaId slot');
+    assert.deepEqual(project(relinked).videoTrack,project(state).videoTrack,
+      'track identity is unchanged by a relink');
+    assert.deepEqual(project(relinked).cues[1].attachment,project(state).cues[1].attachment,
+      'the unrelated cue-level attachment is untouched by a relink');
   },
 
-  // §4 the canonical duration survives media shorter than the document.
+  // §4 the canonical duration survives media shorter than the document. Three distinct things
+  // must not be conflated: the CANONICAL duration (the document JSON), the PLAYBACK projection
+  // (what bound media can actually drive — asserted in the R4 suite's shortMedia), and ATTACHMENT
+  // OWNERSHIP (which Blobs the record holds). An import is a replacement boundary that detaches
+  // media: the audio Blob is pruned, so the before/after hashes are NOT identical — the suite no
+  // longer claims otherwise.
   async 'canonical-duration-shorter-media'(p,origin) {
     const doc = {version:2,...A_PROJECT,media:{audio:'alpha.wav'}};
     const before = await seeded(p,origin,doc,{blobs:{audio:spec('alpha.wav',AUDIO)}});
     assert.equal(project(before).durationInFrames,600);
+    assert.deepEqual(keys(before),['audio'],'the seeded record owns exactly the audio Blob');
     const {text,json} = await exportProject(p);
     assert.equal(json.durationInFrames,600,'export keeps the canonical duration');
     await importProject(p,jsonFile(text,'long.json'));
     await waitFooter(p,'Đã nạp');
     const after = await changed(p,before,'duration import');
-    assert.equal(project(after).durationInFrames,600);
+    assert.equal(project(after).durationInFrames,600,'the import keeps the canonical duration');
+    // Attachment ownership: the import is a replacement boundary — the audio Blob is detached and
+    // pruned, so the hashes before and after are NOT identical. The canonical duration does not move.
+    assert.deepEqual(keys(after),[],'the import adopts no media: the audio Blob is pruned');
+    assert.notDeepEqual(after.v2.blobHashes,before.v2.blobHashes,
+      'an import that detaches media does NOT leave identical hashes');
     await p.reload();
     await waitBootstrap(p,'ready');
-    assert.equal(project(await idle(p,'reload')).durationInFrames,600,
+    const reloaded = await idle(p,'reload');
+    assert.equal(project(reloaded).durationInFrames,600,
       'a 2 s media file never shortens the 20 s canonical document');
+    assert.deepEqual(keys(reloaded),[],'the detached ownership survives the reload');
   },
 
   // §5 a dormant background-video attachment is reported, not silently dropped.
@@ -537,14 +692,47 @@ const SCENARIOS = {
     assert.equal((await exportProject(p)).json.media.video,'bg-alpha.mp4');
   },
 
-  // §3/§5 an import that lands while a save is in flight still wins coherently.
+  // §3/§5 an import that lands while a local save is in flight still wins coherently. The hold
+  // barrier proves an ACTUAL IndexedDB readwrite transaction is outstanding (active===1) while the
+  // import lands — a pagehide flush alone is NOT the proof (IA-05). The import's durable write
+  // queues behind the held transaction; on release the held save commits first, then the import,
+  // and the replacement wins.
   async 'import-while-save-in-flight'(p,origin) {
-    const before = await seeded(p,origin,DOC_A,{blobs:{audio:spec('alpha.wav',AUDIO)}});
+    await openSeedPage(p,origin);
+    await seedDoc(p,DOC_A,{blobs:{audio:spec('alpha.wav',AUDIO)}});
+    // The audit wrappers install before the navigating open so the held transaction and both
+    // commits are visible from this scenario's first App write.
+    await p.addInitScript(auditScript);
+    await open(p,origin);
+    const before = await idle(p,'seeded + idle');
+    // Arm the hold, then trigger the save with a real edit: the transaction opens and is held
+    // inside IDB (bounded 8 s expiry so a leaked hold can never wedge a run) while the import lands.
+    await armHold(p);
     await aspect(p).selectOption('wide');
-    await flush(p); // in-flight write of the edited document
+    await flush(p); // pagehide forces the in-flight write of the edited document
+    await waitHeld(p);
+    const heldTrace = await p.evaluate(() => ({
+      active:window.audit.active, expired:window.audit.expired,
+      commitCount:window.audit.commits.length,
+    }));
+    assert.equal(heldTrace.active,1,
+      'a real IndexedDB readwrite transaction is outstanding during the import');
+    assert.equal(heldTrace.expired,false,'the hold has not expired');
+    // The import lands in memory while its durable write queues behind the held transaction.
     await importProject(p,jsonFile(oracle(DOC_B),'mid.json'));
     await waitFooter(p,'Đã nạp');
-    const after = await changed(p,before,'import during save');
+    await releaseHold(p);
+    // Both the held aspect edit and the import must commit, in order, after release.
+    await p.waitForFunction(([count]) => window.audit.active===0 && window.audit.commits.length>=count,
+      [heldTrace.commitCount+2], {timeout:10000});
+    const trace = await p.evaluate(() => ({
+      expired:window.audit.expired,
+      docs:window.audit.commits.map(c => c.doc?.durationInFrames ?? null),
+    }));
+    assert.equal(trace.expired,false,'the hold never expired');
+    assert.deepEqual(trace.docs.slice(-2),[600,300],
+      'the held aspect edit commits first, then the import — the replacement wins');
+    const after = await changed(p,before,'import during held save');
     assert.deepEqual(project(after),JSON.parse(oracle(DOC_B)),
       'the imported document is what durable storage ends up holding');
     assert.ok(after.v2.current.writeId !== before.v2.current.writeId);
@@ -606,35 +794,64 @@ const SCENARIOS = {
     assert.deepEqual((await exportProject(p)).json,JSON.parse(oracle(DOC_B)));
   },
 
-  // §3 a render job id can never belong to a replaced document.
+  // §3 a render job id can never belong to a replaced document. The stale id is planted BEFORE
+  // the first bootstrap and must stay inert across a reload: with export disabled the boot gate
+  // (V1_LEGACY_UI_ENABLED=false) must never let it touch the render API, and the import must
+  // clear it. Zero render requests, no export dialog, no progress UI at every checkpoint.
   async 'stale-render-job-inert'(p,origin) {
-    const before = await seeded(p,origin,DOC_A);
-    await p.evaluate(() => window.sessionStorage.setItem('remain-studio-v2-job-id','stale-job-6a3a'));
     const renders = [];
     p.on('request',request => {if (request.url().includes('/api/render')) renders.push(request.url());});
+    await openSeedPage(p,origin);
+    await p.evaluate(() => window.sessionStorage.setItem('remain-studio-v2-job-id','stale-job-6a3a'));
+    await seedDoc(p,DOC_A);
+    await open(p,origin); // bootstrap #1 sees the stale id
+    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),'stale-job-6a3a',
+      'the stale job id is still there before any import');
+    assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog for a stale job id');
+    assert.equal(await p.locator('.render-progress').count(),0,'no render progress for a stale job id');
+    assert.deepEqual(renders,[],'bootstrap #1 made no render API call');
+    await p.reload();
+    await waitBootstrap(p,'ready'); // bootstrap #2 sees the stale id again
+    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),'stale-job-6a3a',
+      'the stale job id survives a reload');
+    assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog after reload');
+    assert.equal(await p.locator('.render-progress').count(),0,'no render progress after reload');
+    assert.deepEqual(renders,[],'bootstrap #2 made no render API call');
+    const before = await idle(p,'seeded + idle');
     await importProject(p,jsonFile(oracle(DOC_B),'job.json'));
     await waitFooter(p,'Đã nạp');
     await changed(p,before,'import clears the job id');
-    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),null);
+    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),null,
+      'the import clears the stale job id');
     assert.deepEqual(renders,[],'no render API call from a stale job id');
-    assert.equal(await p.locator('[role="dialog"]').count(),0);
+    assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog after import');
+    assert.equal(await p.locator('.render-progress').count(),0,'no render progress after import');
   },
 
-  // §3 the document history boundary: an import starts a fresh history.
+  // §3 the document history boundary: an import starts a fresh history. The replacement commit
+  // is proven, not assumed — `changed` is baselined against the EDITED state so only the import's
+  // write can satisfy it — and the two canonical documents are distinguishable (600 vs 300 frames).
   async 'history-boundary'(p,origin) {
     const before = await seeded(p,origin,DOC_A);
     assert.equal(await undoButton(p).isDisabled(),true,'a restored session starts with no history');
     assert.equal(await redoButton(p).isDisabled(),true);
     await aspect(p).selectOption('wide');
     await flush(p);
-    await changed(p,before,'aspect edit');
+    const edited = await changed(p,before,'aspect edit');
     assert.equal(await undoButton(p).isDisabled(),false,'an edit creates history');
+    assert.equal(project(edited).width,1280,'the edited document is the wide DOC_A');
+    assert.equal(project(edited).durationInFrames,600,'the edited document is still DOC_A (600 frames)');
     await importProject(p,jsonFile(oracle(DOC_B),'history.json'));
     await waitFooter(p,'Đã nạp');
-    await changed(p,before,'import');
+    const after = await changed(p,edited,'import');
+    assert.equal(project(after).width,1280,'the replacement document is wide');
+    assert.equal(project(after).durationInFrames,300,'the replacement document is DOC_B (300 frames)');
+    assert.notEqual(project(edited).durationInFrames,project(after).durationInFrames,
+      'the two canonical documents are distinguishable');
+    assert.deepEqual(project(after),JSON.parse(oracle(DOC_B)),
+      'durable storage holds exactly the imported document');
     assert.equal(await undoButton(p).isDisabled(),true,'import resets the history boundary');
     assert.equal(await redoButton(p).isDisabled(),true);
-    assert.equal(project(await readSessions(p)).width,1280);
   },
 
   // §8 repeated export/import does not accumulate anything.
