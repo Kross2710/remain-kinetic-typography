@@ -835,7 +835,11 @@ export default function Studio() {
   const sessionContent=useMemo(()=>Symbol('session content'),
     [canonicalProject,audio,video,expectedMedia,currentSources]);
   const lastSave=useRef({content:sessionContent,applied:0,writeId:null as string|null,key:''});
-  const writer=useRef({running:null as Promise<boolean>|null,pending:false,conflict:false,replacement:false});
+  // `replacement` is a transient ownership token, not a flag: it holds the project
+  // generation that owns the pending replacement intent (0 = none). Tokens only
+  // increase, so a completing writer operation can consume only the intent it
+  // captured — never a newer import's intent (F1).
+  const writer=useRef({running:null as Promise<boolean>|null,pending:false,conflict:false,replacement:0});
   const [saveState,setSaveState]=useState<'idle'|'pending'|'failed'|'conflict'>('idle');
   useLayoutEffect(()=>{
     if(lastSave.current.applied!==sessionApplied){
@@ -961,7 +965,11 @@ export default function Studio() {
       // IA-02: an accepted project file establishes a replacement ownership boundary.
       // The intent rides the existing serialized writer — no second writer, no conflict
       // bypass — so it survives pending-write coalescing and an in-flight ordinary save.
-      writer.current.replacement=true;
+      // F1: the import owns the intent under the generation this apply established
+      // (invalidateSessionWork above bumped it); a writer operation spends only the
+      // token it captured, so a newer import's intent is never consumed by an earlier
+      // completion.
+      writer.current.replacement=projectGeneration.current;
       requestSave();
       setNotice([
         `Đã nạp ${file.name}.`,
@@ -1080,7 +1088,7 @@ export default function Studio() {
     writer.current.pending=false;
     // A takeover (reset, restart, session apply) cancels a replacement intent that
     // has not committed yet: only an explicit project-file import owns the boundary.
-    writer.current.replacement=false;
+    writer.current.replacement=0;
     window.clearTimeout(pendingAutosave.current);
   }
   const applySession=useEffectEvent((snapshot:V2Snapshot)=>{
@@ -1146,10 +1154,12 @@ export default function Studio() {
     const outcome=replacement
       ?await replaceProjectDocumentV2(db,{record,clips,media,expectedWriteId:lastSave.current.writeId})
       :await saveSessionV2(db,{record,clips,media,expectedWriteId:lastSave.current.writeId});
-    // The intent is spent once an outcome exists. A throw keeps it pending so the next
+    // F1: the completing operation spends only the intent it captured — if a newer
+    // import took ownership while this write was in flight, that newer intent stays
+    // pending for the next drain pass. A throw keeps the intent pending so the next
     // drain retries the replacement instead of silently downgrading it to an ordinary
     // save that would leave the previous document's legacy recovery eligible.
-    if(replacement)queue.replacement=false;
+    if(replacement&&queue.replacement===replacement)queue.replacement=0;
     if(!outcome.committed){
       latchSessionConflict();
       return false;
