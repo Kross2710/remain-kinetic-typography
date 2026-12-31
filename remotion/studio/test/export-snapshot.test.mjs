@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
 import {createEditorV2, editorReducerV2, toProjectV2} from '../editor-v2.mjs';
 import {prepareExportSnapshot, buildRenderRequest} from '../export-snapshot.mjs';
-import {serializeProjectV2, validateProjectV2} from '../project-v2.mjs';
+import {parseProjectFileV2, serializeProjectV2, validateProjectV2} from '../project-v2.mjs';
 import {cloneTemplateStyle, TEMPLATE_IDS} from '../style-templates.mjs';
 import {startStudioServer} from '../server.mjs';
 
@@ -178,6 +178,34 @@ test('19–21: edits, same-name replacement and editor reset preserve captured b
   await file(form, 'clip-a', 'same.mp4', 'before');
 });
 
+function imported(doc) {
+  const {media, ...loaded} = parseProjectFileV2(serializeProjectV2({project: doc, renderRange: null}));
+  return toProjectV2(createEditorV2(loaded));
+}
+
+test('imported clip identifiers fail before multipart or fetch without changing the document', t => {
+  const source = bound('x');
+  const url = URL.createObjectURL(source.blob);
+  t.after(() => URL.revokeObjectURL(url));
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected fetch'));
+  const form = t.mock.method(globalThis, 'FormData');
+  function reject(id, mediaId, error) {
+    const doc = imported({...project(), durationInFrames: 30, cues: [],
+      videoTrack: [{...clip(id, mediaId), sourceFrames: 30}]});
+    const before = structuredClone(doc);
+    assert.throws(() => request(input(doc, {sources: {[mediaId]: source}})), error);
+    assert.deepEqual(doc, before);
+  }
+  for (const id of [url, '/home/example/private.mp4', 'file:///home/example/raw.mp4', 'C:\\private.mp4']) {
+    reject(id, 'a', /clip.*đường dẫn/);
+  }
+  for (const id of ['a"b', 'a%22', 'a%0D', 'a%0a', 'a\r', 'a\n', 'a\0', 'a\t', 'a/b', 'a\\b']) {
+    reject('one', id, /multipart|đường dẫn/);
+  }
+  assert.equal(form.mock.callCount(), 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('8, 23: loopback server admits native and Web Match requests with selected frames', async t => {
   const video = execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=black:s=160x90:r=30:d=1',
     '-c:v','libx264','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
@@ -188,11 +216,45 @@ test('8, 23: loopback server admits native and Web Match requests with selected 
   }});
   t.after(() => server.close());
   const base = 'http://127.0.0.1:' + server.address().port;
+  const key = 'take-100%';
+  const source = bound(video);
+  const first = {...clip('c0', key), sourceFrames: 30};
+  const original = imported({...project(), width: 1280, height: 720, cues: [], videoTrack: [first]});
+  const lyric = '/home/example/private.mp4 blob:example file:///tmp/song';
+  const shared = imported({...original, cues: [{start: 0, text: lyric,
+    words: lyric.split(' ').map((text, i) => ({text, start: i * 0.1}))}],
+    videoTrack: [first, {...first, id: 'c1'}]});
+  assert.equal(shared.cues[0].text, lyric);
+  assert.deepEqual(shared.videoTrack.map(c => c.id), ['c0', 'c1']);
+  for (const doc of [original, shared]) {
+    const snapshot = prepareExportSnapshot(input(doc, {sources: {[key]: source}}));
+    assert.equal(snapshot.attachments.clips[0].file.blob, source.blob);
+    const body = buildRenderRequest(snapshot);
+    const decoded = await new Request(base, {method: 'POST', body}).formData();
+    assert.deepEqual([...decoded.keys()], ['project', 'clip-take-100%']);
+    assert.deepEqual(outgoing(decoded), doc);
+    await file(decoded, 'clip-take-100%', source.name, video);
+    if (doc === original) {
+      await submit(body);
+      assert.deepEqual(Object.keys(seen.inputProps.videoSources), [key]);
+    }
+  }
   for (const template of ['classic','web-match']) {
     const doc = {...project(template), videoTrack:[clip('one','shared'), clip('two','shared')]};
     const body = request({...input(doc, {sources:{shared:bound(video)}}),
       exportRange:{startFrame: 5, endFrame: 35}, gpu:true});
     assert.equal(outgoing(body).durationInFrames, 600);
+    await submit(body);
+    assert.deepEqual(seen.frameRange, [5,34]);
+    assert.equal(seen.gpu, true);
+    assert.equal(seen.inputProps.project.style.strategy, doc.style.strategy);
+    assert.equal(seen.inputProps.project.durationInFrames, 60);
+    assert.equal(seen.inputProps.project.cues.length, template === 'web-match' ? 1 : 2);
+    assert.deepEqual(Object.keys(seen.inputProps.videoSources), ['shared']);
+  }
+
+  async function submit(body) {
+    seen = undefined;
     const response = await fetch(base + '/api/render', {method:'POST', headers:{Origin:base}, body});
     assert.equal(response.status, 202);
     const url = base + '/api/render/jobs/' + (await response.json()).jobId;
@@ -202,12 +264,6 @@ test('8, 23: loopback server admits native and Web Match requests with selected 
       job = await (await fetch(url)).json();
     } while (job.status === 'running');
     assert.equal(job.status, 'done', job.error);
-    assert.deepEqual(seen.frameRange, [5,34]);
-    assert.equal(seen.gpu, true);
-    assert.equal(seen.inputProps.project.style.strategy, doc.style.strategy);
-    assert.equal(seen.inputProps.project.durationInFrames, 60);
-    assert.equal(seen.inputProps.project.cues.length, template === 'web-match' ? 1 : 2);
-    assert.deepEqual(Object.keys(seen.inputProps.videoSources), ['shared']);
     const download = await fetch(url + '/file');
     assert.equal(download.status, 200);
     await download.arrayBuffer();

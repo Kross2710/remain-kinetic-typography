@@ -3,8 +3,10 @@ import {parseMediaContainer, validateProjectV2} from './project-v2.mjs';
 import {FPS, MAX_AUDIO_BYTES, MAX_SECONDS, MAX_VIDEO_BYTES} from './project.mjs';
 import {videoTrackFrames} from './video-track.mjs';
 
+const pathOrObjectUrl = /[\\/]|^\s*(blob|file):/i;
+
 function checkName(name) {
-  if (typeof name !== 'string' || !name.trim() || /[\\/\r\n\0]|^(blob|file):/i.test(name)) {
+  if (typeof name !== 'string' || !name.trim() || /[\r\n\0]/.test(name) || pathOrObjectUrl.test(name)) {
     throw Error('Tên tệp media không được chứa đường dẫn hoặc URL.');
   }
 }
@@ -29,10 +31,14 @@ function resolveExportAttachments(project, bindings, media) {
   const video = project.videoTrack === undefined
     ? captureFile(bindings.video, 'video nền', media.video) : null;
   const ends = new Map();
-  for (const {name, mediaId, outFrame} of project.videoTrack ?? []) {
+  for (const {id, name, mediaId, outFrame} of project.videoTrack ?? []) {
+    if (pathOrObjectUrl.test(id)) throw Error('Hãy dùng mã clip không chứa đường dẫn hoặc URL.');
     checkName(name);
     checkName(mediaId);
-    if (/["%]/.test(mediaId)) throw Error('Mã media không an toàn cho multipart.');
+    // Node decodes %22, %0D and %0A in field names. Only allow a literal trailing percent.
+    if (/["\x00-\x1f\x7f]|%(?!$)/.test(mediaId)) {
+      throw Error('Mã media không an toàn cho multipart.');
+    }
     ends.set(mediaId, Math.max(ends.get(mediaId) ?? 0, outFrame));
   }
   const clips = [];
