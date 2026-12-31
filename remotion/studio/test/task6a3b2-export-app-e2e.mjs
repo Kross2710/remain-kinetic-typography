@@ -22,8 +22,8 @@ import {
 } from './v2-session-fixture.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
-const wav = frequency => execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i',
-  `sine=frequency=${frequency}:duration=2`,'-f','wav','pipe:1']);
+const wav = (frequency,duration=2) => execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i',
+  `sine=frequency=${frequency}:duration=${duration}`,'-f','wav','pipe:1']);
 const mp4 = (color,duration=2) => execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i',
   `color=${color}:s=64x64:r=30:d=${duration}`,'-c:v','libx264','-threads','1','-pix_fmt','yuv420p',
   '-movflags','empty_moov+frag_keyframe','-f','mp4','pipe:1']);
@@ -32,9 +32,11 @@ const mp4 = (color,duration=2) => execFileSync('ffmpeg', ['-v','error','-f','lav
 // (same-name replacement, case 4); CLIP/CLIP_B share one on purpose (case 10).
 const AUDIO = wav(440);
 const AUDIO_B = wav(880);
+const AUDIO_5S = wav(520,5);
 const CLIP = mp4('blue');
 const CLIP_B = mp4('green');
-const spec = (name,bytes) => ({name,bytesBase64:bytes.toString('base64'),version:`6a3b2:${name}`});
+const spec = (name,bytes,seconds=2) => ({name,bytesBase64:bytes.toString('base64'),
+  version:`6a3b2:${name}:${seconds}`,seconds});
 
 // ---- canonical fixtures, built with the real schema modules -------------------
 const LYRICS = '[00:00.50]Rồi chữ bắt đầu\n[00:04.00]Và nhịp vẫn còn ở đây\n[00:08.00]Remain';
@@ -66,10 +68,19 @@ const DOC_SAME = vidDoc([
   {id:'clip-y',mediaId:'src-y',name:'same.mp4',sourceFrames:60,inFrame:30,outFrame:60,muted:false},
 ]);
 
-// Case 11: audio-only document whose canonical 85-frame duration is longer than the 2 s
-// bound audio (the preview window is media-limited; the wire document is canonical).
+// Case 1: canonical V2 project JSON imported through #project-file (loadProjectV2).
+const DOC_IMPORTED = {version:2,width:1280,height:720,durationInFrames:120,
+  style:cloneTemplateStyle('aurora'),
+  cues:cues('[00:00.50]Imported line one\n[00:02.00]Imported line two',4),
+  sections:[],showSections:false,renderRange:{startFrame:15,endFrame:75}};
+
+// Case 11: audio-only documents exercising BOTH canonical/media mismatches —
+// DOC_SHORT (85 f = 2.83 s canonical > 2 s audio) and DOC_LONGER_AUDIO (90 f = 3.00 s
+// canonical < 5 s audio).
 const DOC_SHORT = {version:2,width:720,height:1280,durationInFrames:85,style:cloneTemplateStyle('classic'),
   cues:cues(LYRICS,2),sections:[],showSections:false,media:{audio:'alpha.wav'}};
+const DOC_LONGER_AUDIO = {version:2,width:1280,height:720,durationInFrames:90,style:cloneTemplateStyle('classic'),
+  cues:cues('[00:00.50]Dong mot\n[00:01.50]Dong hai',3),sections:[],showSections:false,media:{audio:'long5s.wav'}};
 
 // Case 17: plain seeded session, no media at all.
 const DOC_SIMPLE = {version:2,width:1280,height:720,durationInFrames:300,style:cloneTemplateStyle('classic'),
@@ -79,7 +90,7 @@ const DOC_SIMPLE = {version:2,width:1280,height:720,durationInFrames:300,style:c
 async function seedDoc(p, doc, {blobs={},clips={}}={}) {
   const result = await p.evaluate(async ({doc,blobs,clips}) => {
     const v = await import('/session-v2.mjs');
-    const file = value => ({name:value.name,version:value.version,seconds:2,
+    const file = value => ({name:value.name,version:value.version,seconds:value.seconds??2,
       blob:new Blob([Uint8Array.from(atob(value.bytesBase64), c=>c.charCodeAt(0))])});
     const names = {audio:doc.media?.audio, video:doc.media?.video};
     const db = await v.openStudioDbV2();
@@ -233,6 +244,7 @@ function makeStub(page) {
   const stub = {
     posts:[], polls:[], cancels:[], fileRequests:[],
     jobStates:new Map(), pollCounts:new Map(), cancelled:new Set(), fileClaims:new Set(),
+    pollGates:new Map(), cancelGates:new Map(),
     nextPost:null, pendingScript:null, fileBody:FILE_BODY, hold:null,
     calls() { return this.posts.length+this.polls.length+this.cancels.length+this.fileRequests.length; },
   };
@@ -261,6 +273,12 @@ function makeStub(page) {
     const cancel = /^\/api\/render\/jobs\/([^/]+)\/cancel$/.exec(pathname);
     if (request.method()==='POST' && cancel) {
       stub.cancels.push(cancel[1]);
+      const gate = stub.cancelGates.get(cancel[1]);
+      if (gate) {
+        stub.cancelGates.delete(cancel[1]);
+        await gate.gate;
+        return json(gate.status,gate.body);
+      }
       stub.cancelled.add(cancel[1]);
       return json(200,{id:cancel[1],status:'cancelling'});
     }
@@ -273,15 +291,21 @@ function makeStub(page) {
     }
     const poll = /^\/api\/render\/jobs\/([^/]+)$/.exec(pathname);
     if (request.method()==='GET' && poll) {
+      const n = stub.pollCounts.get(poll[1]) ?? 0;
+      stub.pollCounts.set(poll[1],n+1);
       stub.polls.push(poll[1]);
+      const gate = stub.pollGates.get(`${poll[1]}#${n}`);
+      if (gate) {
+        stub.pollGates.delete(`${poll[1]}#${n}`);
+        await gate.gate;
+        return json(200,{...gate.body,id:poll[1]});
+      }
       if (stub.cancelled.has(poll[1])) {
         return json(200,{id:poll[1],status:'cancelled',phase:'cancelled',progress:0,
           renderedFrames:0,totalFrames:900,etaMs:null,elapsedMs:0});
       }
       const states = stub.jobStates.get(poll[1]);
       if (!states) return json(404,{error:'That render job no longer exists.'});
-      const n = stub.pollCounts.get(poll[1]) ?? 0;
-      stub.pollCounts.set(poll[1],n+1);
       return json(200,{...states[Math.min(n,states.length-1)],id:poll[1]});
     }
     return json(500,{error:`unexpected ${request.method()} ${pathname}`});
@@ -340,6 +364,30 @@ window.__probeHold = (() => {
     pendingCount() { return pending.length; },
   };
 })();
+window.__settleRace = (() => {
+  let armed = false;
+  let fired = false;
+  const origLoad = HTMLMediaElement.prototype.load;
+  HTMLMediaElement.prototype.load = function () {
+    const result = origLoad.call(this);
+    // probeMedia's finally runs probe.removeAttribute('src'); probe.load() right as
+    // it resolves into chooseMedia; two microtasks later chooseMedia's finally has
+    // decremented pendingFileReads before React commits the queued state update.
+    if (armed && !this.hasAttribute('src')) {
+      armed = false;
+      queueMicrotask(() => queueMicrotask(() => {
+        fired = true;
+        const btn = document.querySelector('[role="dialog"] button[type="submit"]');
+        if (btn) btn.click();
+      }));
+    }
+    return result;
+  };
+  return {
+    arm() { armed = true; fired = false; },
+    fired() { return fired; },
+  };
+})();
 `;
 
 // ---- scenarios ------------------------------------------------------------------
@@ -372,45 +420,50 @@ const SCENARIOS = {
     assert.equal(stub.calls(),0,'activation alone must not touch the render API');
   },
 
-  // §13 case 1: import audio on a fresh demo, then export the committed snapshot.
+  // §13 case 1: import a canonical V2 project JSON via #project-file (loadProjectV2),
+  // then export the imported document immediately with zero stale-change error.
   'case-01-export-immediately-after-import': async (p,origin,stub) => {
     await p.goto(origin);
     await waitBootstrap(p,'ready');
-    // A fresh boot persists nothing until the first user action, so the import
-    // below is both the first durable commit and the subject of this export.
-    await p.setInputFiles('#lib-audio-file',{name:'alpha.wav',mimeType:'audio/wav',buffer:AUDIO});
-    await audioBound(p);
+    await inspectorTab(p);
+    await p.setInputFiles('#project-file',{
+      name:'imported-v2.json',
+      mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify(DOC_IMPORTED)),
+    });
+    await waitFooter(p,'Đã nạp imported-v2.json');
     await openExport(p);
     await dialog(p).getByRole('checkbox',{name:'Vẽ khung hình bằng iGPU'}).click();
     assert.equal((await readiness(p).textContent()).trim(),'Sẵn sàng xuất MP4.');
+    assert.equal(await p.locator('#render-duration').textContent(),'2.00s');
     const download = p.waitForEvent('download',{timeout:20000});
     await submitExport(p).click();
     const {name,bytes} = await takeDownload(p,download);
     assert.equal(stub.posts.length,1);
     const post = stub.posts[0];
-    assert.deepEqual(post.parts.map(part => part.name).sort(),['audio','gpu','project']);
+    assert.deepEqual(post.parts.map(part => part.name).sort(),['gpu','project']);
     const wire = JSON.parse(post.parts.find(part => part.name === 'project').body.toString('utf8'));
-    assert.equal(wire.width,720);
-    assert.equal(wire.height,1280);
-    assert.equal(wire.durationInFrames,900);
+    assert.equal(wire.width,1280);
+    assert.equal(wire.height,720);
+    assert.equal(wire.durationInFrames,120);
+    assert.equal(wire.style.templateId,'aurora');
+    assert.equal(wire.cues[0].text,'Imported line one');
+    assert.deepEqual(wire.renderRange,{startFrame:15,endFrame:75});
     assert.ok(!('media' in wire),'the wire document must not carry top-level media');
-    assert.ok(!('renderRange' in wire),'full range explicitly deletes renderRange');
-    assert.ok(Array.isArray(wire.cues) && wire.cues.length > 0);
     const gpuPart = post.parts.find(part => part.name === 'gpu');
     assert.equal(gpuPart.body.toString(),'1');
     assert.equal(gpuPart.filename,undefined);
-    const audioPart = post.parts.find(part => part.name === 'audio');
-    assert.equal(audioPart.filename,'alpha.wav');
-    assert.deepEqual(audioPart.body,AUDIO,'the original imported File bytes go out by reference');
-    assert.equal(name,'remain-studio.mp4');
+    assert.equal(name,'remain-studio-segment.mp4');
     assert.deepEqual(bytes,FILE_BODY);
     await waitFooter(p,'Đã xuất MP4.');
     assert.equal(stub.fileRequests.length,1);
     assert.equal(stub.calls()>0,true);
   },
 
-  // §13 cases 2+3: submission while the required probe is pending is refused with an
-  // actionable error and no network call; once the probe settles, the same dialog exports.
+  // §13 cases 2+3 (F2): (A) submission while the required probe is pending is refused
+  // with zero network calls; (B) submission right after probeMedia settles and decrements
+  // pendingFileReads — BEFORE React commits — is refused with the coherence error and
+  // zero POSTs, and the retry after commit exports the NEW bytes.
   'case-02-03-probe-pending-then-settles': async (p,origin,stub) => {
     await p.goto(origin);
     await waitBootstrap(p,'ready');
@@ -429,6 +482,8 @@ const SCENARIOS = {
     assert.equal(await triggerDom.isEnabled(),true,'the trigger stays reachable');
     assert.equal(await p.evaluate(() => window.__probeHold.release()),1);
     await audioBound(p);
+    const first = await waitFirstCommit(p,'initial audio commit');
+    assert.equal(first.v2.blobHashes.audio.hash,sha(AUDIO));
     // The dialog never closed on the refused submission; the retry exports the settled import.
     assert.equal((await exportAlert(p).count()),1,'the actionable error stays visible until the retry');
     const download = p.waitForEvent('download',{timeout:20000});
@@ -440,6 +495,29 @@ const SCENARIOS = {
     assert.deepEqual(audioPart.body,AUDIO);
     assert.equal(name,'remain-studio.mp4');
     assert.deepEqual(bytes,FILE_BODY);
+    await waitFooter(p,'Đã xuất MP4.');
+
+    // Part B (§13 item 3 / F2): probe settles BEFORE React commits replacement AUDIO_B.
+    await openExport(p);
+    await p.evaluate(() => window.__settleRace.arm());
+    await p.setInputFiles('#lib-audio-file',{name:'alpha.wav',mimeType:'audio/wav',buffer:AUDIO_B});
+    await p.waitForFunction(() => window.__settleRace.fired(),null,{timeout:10000});
+    await exportAlert(p).waitFor({timeout:5000});
+    assert.equal((await exportAlert(p).textContent()).trim(),
+      'Dự án hoặc media đã thay đổi. Hãy thử xuất lại.',
+      'post-settlement pre-commit capture must be refused');
+    assert.equal(stub.posts.length,1,'stale pre-replacement bytes must never be submitted');
+    const second = await changed(p,first,'replacement audio-b committed');
+    assert.equal(second.v2.blobHashes.audio.hash,sha(AUDIO_B));
+    await settled(p);
+    const retryDownload = p.waitForEvent('download',{timeout:20000});
+    await submitExport(p).click();
+    const retry = await takeDownload(p,retryDownload);
+    assert.equal(stub.posts.length,2);
+    const retryAudio = stub.posts[1].parts.find(part => part.name === 'audio');
+    assert.equal(retryAudio.filename,'alpha.wav');
+    assert.deepEqual(retryAudio.body,AUDIO_B,'after commit the retry exports the replacement bytes');
+    assert.deepEqual(retry.bytes,FILE_BODY);
     await waitFooter(p,'Đã xuất MP4.');
   },
 
@@ -480,8 +558,12 @@ const SCENARIOS = {
     await waitBootstrap(p,'ready');
     await idle(p);
     await openExport(p);
-    // The 2 s bound audio limits the playable window even though the document holds 300 frames.
-    assert.equal(await p.locator('#render-duration').textContent(),'2.00s');
+    // The 2 s bound audio limits playback to 2.00 s while the export dialog displays
+    // the canonical 300-frame (10.00 s) duration.
+    assert.ok((await p.locator('.transport output').textContent()).includes('/ 2.00s'),
+      'playback transport stays media-limited');
+    assert.equal(await p.locator('#render-duration').textContent(),'10.00s',
+      'export dialog shows canonical duration');
     const download = p.waitForEvent('download',{timeout:20000});
     await submitExport(p).click();
     await takeDownload(p,download);
@@ -575,14 +657,18 @@ const SCENARIOS = {
     await waitFooter(p,'Đã xuất MP4.');
   },
 
-  // §13 case 8: missing required media with a dormant background video available in the
-  // document — the readiness error names only what a video-track export actually needs.
+  // §13 case 8: missing required media with a REAL dormant background-video Blob
+  // stored in IndexedDB — the readiness error names only what a video-track export
+  // actually needs, and exporting neither uploads nor deletes the dormant Blob.
   'case-08-missing-media-dormant-background': async (p,origin,stub) => {
     await openSeedPage(p,origin);
-    await seedDoc(p,DOC_VID);
+    await seedDoc(p,DOC_VID,{blobs:{video:spec('bg.mp4',CLIP_B)}});
     await p.goto(origin);
     await waitBootstrap(p,'ready');
     await idle(p);
+    const seeded = await readSessions(p);
+    assert.ok(seeded.v2.blobKeys.includes('video'),'dormant background video Blob must be seeded');
+    assert.equal(seeded.v2.blobHashes.video.hash,sha(CLIP_B));
     await exportTrigger(p).waitFor();
     assert.equal(await exportTrigger(p).isEnabled(),true,'the trigger stays reachable while media is missing');
     await openExport(p);
@@ -590,13 +676,14 @@ const SCENARIOS = {
       'Thiếu media: nhạc "alpha.wav", video "clip-a.mp4". Hãy gắn lại tệp từ máy rồi thử xuất lại.',
       'the dormant background video must never be named in video mode');
     assert.equal(await submitExport(p).isEnabled(),false);
+    assert.equal(stub.calls(),0,'missing required media must issue zero requests');
     // Relink the required attachments from the real machine controls (modal stays open).
     await p.setInputFiles('#lib-audio-file',{name:'alpha.wav',mimeType:'audio/wav',buffer:AUDIO});
     await waitFooter(p,'Đã nạp nhạc.');
     await p.locator('.library-list[aria-label="Clip video"] input[type="file"]').first()
       .setInputFiles({name:'clip-a.mp4',mimeType:'video/mp4',buffer:CLIP});
     await waitFooter(p,'Đã chọn lại video nguồn.');
-    await waitBlobKeys(p,['audio','clip:src-a'],'relinked required attachments');
+    await waitBlobKeys(p,['audio','clip:src-a','video'],'relinked required attachments alongside dormant video');
     await settled(p);
     assert.equal((await readiness(p).textContent()).trim(),'Sẵn sàng xuất MP4.');
     assert.equal(await submitExport(p).isEnabled(),true);
@@ -604,7 +691,8 @@ const SCENARIOS = {
     await submitExport(p).click();
     const {bytes} = await takeDownload(p,download);
     assert.equal(stub.posts.length,1);
-    assert.deepEqual(stub.posts[0].parts.map(part => part.name).sort(),['audio','clip-src-a','project']);
+    assert.deepEqual(stub.posts[0].parts.map(part => part.name).sort(),['audio','clip-src-a','project'],
+      'dormant background video must not be uploaded');
     const wire = JSON.parse(stub.posts[0].parts.find(part => part.name === 'project').body.toString('utf8'));
     assert.ok(Array.isArray(wire.videoTrack) && wire.videoTrack.length === 1,'the video track travels');
     assert.equal(wire.videoTrack[0].mediaId,'src-a');
@@ -615,6 +703,9 @@ const SCENARIOS = {
     assert.deepEqual(clipPart.body,CLIP);
     assert.deepEqual(bytes,FILE_BODY);
     await waitFooter(p,'Đã xuất MP4.');
+    const afterExport = await readSessions(p);
+    assert.ok(afterExport.v2.blobKeys.includes('video'),'dormant background video Blob must not be deleted');
+    assert.equal(afterExport.v2.blobHashes.video.hash,sha(CLIP_B),'dormant background video bytes must stay intact');
   },
 
   // §13 case 9: two clips sharing one mediaId deduplicate to a single attachment part.
@@ -677,16 +768,21 @@ const SCENARIOS = {
     await waitFooter(p,'Đã xuất MP4.');
   },
 
-  // §13 case 11: full versus selected range when the preview window (media-limited to
-  // 2.00 s) is shorter than the canonical 85-frame document.
+  // §13 case 11 (F3): full versus selected range uses canonical durationInFrames in BOTH
+  // directions — (A) media < canonical (2 s audio on 85 f / 2.83 s doc, allowing range past
+  // playback length), and (B) media > canonical (5 s audio on 90 f / 3.00 s doc, capping
+  // default range end to 3 s so submission succeeds without validation mismatch).
   'case-11-full-vs-selected-range': async (p,origin,stub) => {
     await openSeedPage(p,origin);
     await seedDoc(p,DOC_SHORT,{blobs:{audio:spec('alpha.wav',AUDIO)}});
     await p.goto(origin);
     await waitBootstrap(p,'ready');
     await idle(p);
+    assert.ok((await p.locator('.transport output').textContent()).includes('/ 2.00s'),
+      'playback transport stays media-limited to 2.00s');
     await openExport(p);
-    assert.equal(await p.locator('#render-duration').textContent(),'2.00s','preview is media-limited');
+    assert.equal(await p.locator('#render-duration').textContent(),'2.83s',
+      'export dialog displays canonical 85-frame duration');
     const full = p.waitForEvent('download',{timeout:20000});
     await submitExport(p).click();
     const first = await takeDownload(p,full);
@@ -694,12 +790,13 @@ const SCENARIOS = {
     const fullWire = JSON.parse(stub.posts[0].parts.find(part => part.name === 'project').body.toString('utf8'));
     assert.equal(fullWire.durationInFrames,85,'the canonical duration travels in full mode');
     assert.ok(!('renderRange' in fullWire));
-    // Selected range inside the canonical document.
+    // Selected range extending past the 2.00 s playback window but inside canonical 2.83 s.
     await openExport(p);
     await dialog(p).getByLabel('Phạm vi xuất').selectOption('range');
     await dialog(p).getByLabel('Bắt đầu (giây)').fill('0.5');
-    await dialog(p).getByLabel('Kết thúc (giây)').fill('1.5');
-    assert.equal(await p.locator('#render-duration').textContent(),'1.00s');
+    await dialog(p).getByLabel('Kết thúc (giây)').fill('2.5');
+    assert.equal(await p.locator('#render-duration').textContent(),'2.00s');
+    assert.equal(await submitExport(p).isEnabled(),true,'canonical range past playback window is allowed');
     const segment = p.waitForEvent('download',{timeout:20000});
     await submitExport(p).click();
     const second = await takeDownload(p,segment);
@@ -707,8 +804,32 @@ const SCENARIOS = {
     assert.equal(stub.posts.length,2);
     const rangeWire = JSON.parse(stub.posts[1].parts.find(part => part.name === 'project').body.toString('utf8'));
     assert.equal(rangeWire.durationInFrames,85);
-    assert.deepEqual(rangeWire.renderRange,{startFrame:15,endFrame:45});
+    assert.deepEqual(rangeWire.renderRange,{startFrame:15,endFrame:75});
     assert.deepEqual(second.bytes,FILE_BODY);
+    await waitFooter(p,'Đã xuất MP4.');
+
+    // Part B: media > canonical (5 s audio on 90 f / 3.00 s canonical doc).
+    await seedDoc(p,DOC_LONGER_AUDIO,{blobs:{audio:spec('long5s.wav',AUDIO_5S,5)}});
+    await p.goto(origin);
+    await waitBootstrap(p,'ready');
+    await idle(p);
+    await openExport(p);
+    assert.equal(await p.locator('#render-duration').textContent(),'3.00s',
+      'export dialog caps display at canonical 90-frame duration, not 5 s audio');
+    await dialog(p).getByLabel('Phạm vi xuất').selectOption('range');
+    assert.equal(await dialog(p).getByLabel('Kết thúc (giây)').inputValue(),'3',
+      'default range end follows canonical duration');
+    assert.equal((await readiness(p).textContent()).trim(),'Sẵn sàng xuất MP4.');
+    assert.equal(await submitExport(p).isEnabled(),true);
+    const longer = p.waitForEvent('download',{timeout:20000});
+    await submitExport(p).click();
+    const third = await takeDownload(p,longer);
+    assert.equal(third.name,'remain-studio-segment.mp4');
+    assert.equal(stub.posts.length,3);
+    assert.equal(await exportAlert(p).count(),0);
+    const longerWire = JSON.parse(stub.posts[2].parts.find(part => part.name === 'project').body.toString('utf8'));
+    assert.equal(longerWire.durationInFrames,90);
+    assert.deepEqual(longerWire.renderRange,{startFrame:0,endFrame:90});
     await waitFooter(p,'Đã xuất MP4.');
   },
 
@@ -774,27 +895,76 @@ const SCENARIOS = {
     await p.waitForFunction(() => !document.querySelector('.render-progress'),'progress strip leaves with the job');
   },
 
-  // §13 case 15: cancellation stops the watch; a late/stale completion can never turn
-  // into a download, and the job stops being polled after the cancel settles.
+  // §13 case 15 (F1 + F4): (A) pre-admission upload cancel, (B) post-admission cancel
+  // where a delayed overlapping poll from the cancelled job must NOT overwrite a newer
+  // job's progress, and (C) late 404 cancel error must NOT clobber the completion notice.
   'case-15-cancellation-stale-completion': async (p,origin,stub) => {
     await p.goto(origin);
     await waitBootstrap(p,'ready');
-    stub.pendingScript = [runningState()]; // sticky: the job never finishes on its own
+
+    // Part A: pre-admission cancel during held POST /api/render.
     await openExport(p);
-    // Attached at creation: this download MUST never arrive, so a timeout rejection is
-    // the expected outcome — but it must not crash the runner as an unhandled rejection.
-    const download = p.waitForEvent('download',{timeout:3000}).catch(() => null);
+    const hold = armPostHold(stub);
+    await submitExport(p).click();
+    await dialog(p).getByRole('button',{name:'Huỷ tải lên',exact:true}).waitFor();
+    await dialog(p).getByRole('button',{name:'Huỷ tải lên',exact:true}).click();
+    await exportAlert(p).waitFor();
+    assert.equal((await exportAlert(p).textContent()).trim(),'Đã huỷ trước khi render bắt đầu.');
+    hold.release();
+    await p.waitForTimeout(200);
+    assert.equal(stub.polls.length,0,'an aborted upload must never poll');
+    assert.equal(stub.fileRequests.length,0,'an aborted upload must never download');
+
+    // Part B: post-admission cancel + delayed overlapping poll from job-2 cannot overwrite job-3 (P1).
+    let releaseStalePoll;
+    const stalePollGate = new Promise(resolve => { releaseStalePoll = resolve; });
+    stub.pollGates.set('job-2#0',{
+      gate:stalePollGate,
+      body:{status:'running',phase:'upscale',progress:0.95,renderedFrames:855,totalFrames:900,etaMs:4000,elapsedMs:5000},
+    });
+    stub.pendingScript = [runningState()]; // sticky until cancelled
+    const cancelledDownload = p.waitForEvent('download',{timeout:3000}).catch(() => null);
     await submitExport(p).click();
     await p.getByRole('button',{name:'Huỷ render',exact:true}).waitFor();
+    await p.waitForFunction(() => true);
+    await p.waitForTimeout(850); // ensure poll #1 fires while poll #0 is held
     await p.getByRole('button',{name:'Huỷ render',exact:true}).click();
     await waitFooter(p,'Đã huỷ render.');
-    assert.deepEqual(stub.cancels,[stub.posts[0].jobId],'cancel targets the admitted job');
+    assert.deepEqual(stub.cancels,['job-2'],'cancel targets the admitted job');
     assert.equal(stub.fileRequests.length,0,'a cancelled job is never downloaded');
-    const settledPolls = stub.polls.length;
-    await p.waitForTimeout(1500);
-    assert.equal(stub.polls.length,settledPolls,'the watch stops after cancellation');
-    await download.catch(() => {}); // must never arrive
+    const settledPolls = stub.polls.filter(id => id === 'job-2').length;
+    await p.waitForTimeout(900);
+    assert.equal(stub.polls.filter(id => id === 'job-2').length,settledPolls,'the watch stops after cancellation');
+    await cancelledDownload;
     assert.equal(await p.getByRole('button',{name:'Huỷ render',exact:true}).count(),0,'the affordance leaves with the job');
+
+    // Start job-3 running at 20%, then release delayed 95% poll from cancelled job-2.
+    stub.pendingScript = [{status:'running',phase:'render',progress:0.2,renderedFrames:180,totalFrames:900,etaMs:9000,elapsedMs:700}];
+    await openExport(p);
+    await submitExport(p).click();
+    await waitStatusText(p,'20%');
+    releaseStalePoll();
+    await p.waitForTimeout(200);
+    const liveStatus = await p.locator('.render-progress [role="status"]').textContent();
+    assert.ok(liveStatus.includes('20%'),'active job progress stays intact after stale poll arrives');
+    assert.ok(!liveStatus.includes('95%') && !liveStatus.includes('855/900') && !liveStatus.includes('nâng độ phân giải'),
+      `stale poll from cancelled job must not overwrite active job: ${liveStatus}`);
+
+    // Part C: late 404 cancel response for job-3 must NOT clobber "Đã xuất MP4." (P1b).
+    let releaseLateCancel;
+    const lateCancelGate = new Promise(resolve => { releaseLateCancel = resolve; });
+    stub.cancelGates.set('job-3',{gate:lateCancelGate,status:404,body:{error:'That render job no longer exists.'}});
+    const doneDownload = p.waitForEvent('download',{timeout:20000});
+    await p.getByRole('button',{name:'Huỷ render',exact:true}).click();
+    stub.jobStates.set('job-3',[doneState()]);
+    const {bytes} = await takeDownload(p,doneDownload);
+    assert.deepEqual(bytes,FILE_BODY);
+    await waitFooter(p,'Đã xuất MP4.');
+    releaseLateCancel();
+    await p.waitForTimeout(200);
+    assert.equal((await footerText(p).textContent()).trim(),'Đã xuất MP4.',
+      'late cancel 404 must not clobber the completion notice');
+    assert.equal(await footerText(p).getAttribute('role'),'status');
     assert.equal(await exportTrigger(p).isEnabled(),true);
     assert.equal((await exportTrigger(p).textContent()).trim(),'Xuất MP4');
   },

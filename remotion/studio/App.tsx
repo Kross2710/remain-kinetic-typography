@@ -248,6 +248,10 @@ export default function Studio() {
   const [renderJob,setRenderJob]=useState<RenderJob|null>(null);
   const cancelRenderButton=useRef<HTMLButtonElement>(null);
   const activeJobId=useRef<string|null>(null);
+  // Task 6A.3-B.2-R1 (F1): only the actively watched job id owns live poll updates
+  // and cancel error reporting; once watchRenderJob settles or another job starts,
+  // late responses for an earlier id are ignored.
+  const watchingJobId=useRef<string|null>(null);
   const uploadAbort=useRef<AbortController|null>(null);
   // Task 6A.3-B.2: synchronous re-entry guard. Repeated clicks in the same tick
   // are checked before any await, so a second submission can never be admitted.
@@ -326,11 +330,22 @@ export default function Studio() {
     ? {...selectedRange,endFrame:Math.min(length,selectedRange.endFrame)} : undefined;
   const videoLength=video ? timelineLength(null,video.seconds) : missingLegacyVideo ? legacyTiming?.videoLength : undefined;
   const duration=length/FPS;
-  const endInput=rangeEnd ?? duration.toFixed(3).replace(/\.?0+$/,'');
+  // Task 6A.3-B.2-R1 (F3): export dialog duration and selected-range validation
+  // follow canonical ProjectV2 duration (and videoTrackFrames when a track is
+  // non-empty, matching export-snapshot.mjs and server.mjs), never playback `length`.
+  const exportTrackFrames=v2?videoTrackFrames(v2.videoTrack ?? []):0;
+  const exportLength=v2
+    ? (exportTrackFrames>0 ? Math.min(v2.durationInFrames,exportTrackFrames) : v2.durationInFrames)
+    : length;
+  const exportFullFrames=v2
+    ? (exportTrackFrames>0 ? exportTrackFrames : v2.durationInFrames)
+    : length;
+  const exportDuration=exportLength/FPS;
+  const endInput=rangeEnd ?? exportDuration.toFixed(3).replace(/\.?0+$/,'');
   let renderRange:RenderRange|undefined;
   let rangeError='';
   if (renderMode==='range') {
-    try {renderRange=rangeFromSeconds(rangeStart,endInput,length);}
+    try {renderRange=rangeFromSeconds(rangeStart,endInput,exportLength);}
     catch (e) {rangeError=errText(e);}
   }
   const time=frame/FPS;
@@ -521,7 +536,11 @@ export default function Studio() {
     setFrame(clamped);
   }
   function changeLyrics(text:string) {
-    try {edit({type:'commit',cues:text.trim()?importLyrics(text,duration,MAX_SECONDS):[]});select([0,0]);setFollowing(true);setError('');setNotice('Đã cập nhật lời.');}
+    try {
+      const nextCues=text.trim()?importLyrics(text,duration,MAX_SECONDS):[];
+      ++exportCaptureGeneration.current;
+      edit({type:'commit',cues:nextCues});select([0,0]);setFollowing(true);setError('');setNotice('Đã cập nhật lời.');
+    }
     catch(e){setError(errText(e));}
   }
   function applyLyrics(e:FormEvent) {e.preventDefault();changeLyrics(draft);}
@@ -555,6 +574,7 @@ export default function Studio() {
     try {
       const media=await probeMedia(kind,file);
       if(seq!==uploadSeq.current[kind]){URL.revokeObjectURL(media.src);return;}
+      ++exportCaptureGeneration.current;
       const firstMusic=kind==='audio'&&!mediaState.current.audio&&!expectedMedia.audio;
       if(firstMusic) commitTrack(clips=>clips.some(clip=>!clip.muted)?clips.map(clip=>({...clip,muted:true})):clips);
       setExpectedMedia(current=>({...current,[kind]:file.name}));
@@ -602,6 +622,7 @@ export default function Studio() {
       const newSources={...state.sources,...added};
       const total=[...new Set(next.map(clip=>clip.mediaId))].reduce((size,id)=>size+(Object.prototype.hasOwnProperty.call(newSources,id)?newSources[id].file.size:0),0);
       if(total>MAX_VIDEO_BYTES)throw Error('Tổng video của project tối đa 100 MiB.');
+      ++exportCaptureGeneration.current;
       edit(relinkId?{type:'relink',sources:added}:{type:'commit',cues:state.cues,videoTrack:next,sources:added});
       published=true;
       // Clip attachments are persisted immediately; `persistSession` still refuses to
@@ -617,6 +638,7 @@ export default function Studio() {
   }
   function removeMedia(kind:MediaKind) {
     ++uploadSeq.current[kind];
+    ++exportCaptureGeneration.current;
     setExpectedMedia(current=>({...current,[kind]:null}));
     resetPlayhead();
     setLocalMedia(kind,null);
@@ -865,6 +887,11 @@ export default function Studio() {
   // render that was last committed, so a writer can tell whether a pending
   // replacement intent is eligible against the snapshot its closure holds.
   const committedGeneration=useRef(0);
+  // Task 6A.3-B.2-R1 (F2): tracks queued document/media mutations — including async
+  // probe settlements (chooseMedia, chooseClips, chooseLrc), media removals, and
+  // session takeovers — separately from `projectGeneration` (R5/R6 persistence).
+  const exportCaptureGeneration=useRef(0);
+  const committedExportGeneration=useRef(0);
   const [saveState,setSaveState]=useState<'idle'|'pending'|'failed'|'conflict'>('idle');
   useLayoutEffect(()=>{
     if(lastSave.current.applied!==sessionApplied){
@@ -872,9 +899,14 @@ export default function Studio() {
       viewTouched.current=false;
     }
   },[sessionApplied,sessionContent]);
-  // F2: after every commit the committed render's generation becomes the
-  // eligibility boundary for a pending replacement intent.
-  useLayoutEffect(()=>{committedGeneration.current=projectGeneration.current;});
+  const renderedExportGeneration=exportCaptureGeneration.current;
+  // F2 (R6 persistence) + F2 (B.2-R1 export capture): after every commit,
+  // sync committedGeneration for replacement writes and committedExportGeneration
+  // to the exact generation this committed render observed.
+  useLayoutEffect(()=>{
+    committedGeneration.current=projectGeneration.current;
+    committedExportGeneration.current=renderedExportGeneration;
+  });
 
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
   const canExport=!exportUnavailable;
@@ -1025,12 +1057,27 @@ export default function Studio() {
   // A render is a server-side job: POST only hands back an id, the client then
   // watches that id until it settles and downloads the video from the job.
   const watchRenderJob=useEffectEvent((id:string)=>new Promise<RenderJobResponse>((resolve,reject)=>{
+    watchingJobId.current=id;
+    let stopped=false;
+    let pollSeq=0;
+    let appliedSeq=0;
+    const stop=()=>{
+      stopped=true;
+      window.clearInterval(interval);
+      if(watchingJobId.current===id)watchingJobId.current=null;
+    };
+    const isOwner=()=>!stopped && activeJobId.current===id && watchingJobId.current===id;
     const tick=async()=>{
+      if(!isOwner()){stop();return;}
+      const seq=++pollSeq;
       try {
         const response=await fetch(`/api/render/jobs/${id}`,{cache:'no-store'});
-        if(response.status===404){stop();reject(Error('Render đã mất vì Studio khởi động lại. Hãy xuất lại.'));return;}
+        if(!isOwner()||seq<appliedSeq)return;
+        if(response.status===404){appliedSeq=seq;stop();reject(Error('Render đã mất vì Studio khởi động lại. Hãy xuất lại.'));return;}
         if(!response.ok)return;
         const job:RenderJobResponse=await response.json();
+        if(!isOwner()||seq<appliedSeq)return;
+        appliedSeq=seq;
         showRenderJob(job);
         if(job.status!=='running'){stop();resolve(job);}
       } catch {
@@ -1038,17 +1085,17 @@ export default function Studio() {
       }
     };
     const interval=window.setInterval(tick,700);
-    const stop=()=>window.clearInterval(interval);
     void tick();
   }));
   function cancelRender() {
-    const id=activeJobId.current;
+    const id=watchingJobId.current;
     if(id){
       void fetch(`/api/render/jobs/${id}/cancel`,{method:'POST'})
-        .then(response=>{if(!response.ok)setError('Không huỷ được render.');})
-        .catch(()=>setError('Không huỷ được render.'));
+        .then(response=>{if(!response.ok && watchingJobId.current===id)setError('Không huỷ được render.');})
+        .catch(()=>{if(watchingJobId.current===id)setError('Không huỷ được render.');});
       return;
     }
+    if(activeJobId.current)return;
     // While the project is still being uploaded there is no job id yet, so the
     // only thing that can be stopped is the request itself.
     uploadAbort.current?.abort();
@@ -1077,16 +1124,16 @@ export default function Studio() {
       rememberJobIdV2(jobId);
       setExportOpen(false);
       const finished=await watchRenderJob(jobId);
-      if(finished.status==='cancelled'){setNotice('Đã huỷ render.');return;}
+      if(finished.status==='cancelled'){setError('');setNotice('Đã huỷ render.');return;}
       if(finished.status!=='done')throw Error(finished.error || 'Không xuất được video.');
       await downloadJobFile(jobId);
-      setNotice('Đã xuất MP4.');
+      setError('');setNotice('Đã xuất MP4.');
     } catch(e){
       if(upload.signal.aborted)setExportError('Đã huỷ trước khi render bắt đầu.');
       else if(activeJobId.current)setError(errText(e));
       else setExportError(errText(e));
     }
-    finally {activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
+    finally {watchingJobId.current=null;activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
   }
 
   // Task 6A.3-B.2: native V2 export. The request is derived from one immutable B.1
@@ -1112,12 +1159,12 @@ export default function Studio() {
       const snapshot=prepareExportSnapshot({
         project:canonicalProject,
         sessionContent,
-        projectGeneration:projectGeneration.current,
+        projectGeneration:exportCaptureGeneration.current,
         pendingFileReads:pendingFileReads.current,
         bindings:{
           project:canonicalProject,
           sessionContent,
-          committedGeneration:committedGeneration.current,
+          committedGeneration:committedExportGeneration.current===renderedExportGeneration?renderedExportGeneration:-1,
           expectedMedia,
           audio:audio?exportBoundFile(audio):null,
           video:video?exportBoundFile(video):null,
@@ -1135,16 +1182,16 @@ export default function Studio() {
       rememberJobIdV2(jobId);
       setExportOpen(false);
       const finished=await watchRenderJob(jobId);
-      if(finished.status==='cancelled'){setNotice('Đã huỷ render.');return;}
+      if(finished.status==='cancelled'){setError('');setNotice('Đã huỷ render.');return;}
       if(finished.status!=='done')throw Error(finished.error || 'Không xuất được video.');
       await downloadJobFile(jobId,exportRange?'remain-studio-segment.mp4':'remain-studio.mp4');
-      setNotice('Đã xuất MP4.');
+      setError('');setNotice('Đã xuất MP4.');
     } catch(e){
       if(upload.signal.aborted)setExportError('Đã huỷ trước khi render bắt đầu.');
       else if(activeJobId.current)setError(errText(e));
       else setExportError(errText(e));
     }
-    finally {exportBusy.current=false;activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
+    finally {exportBusy.current=false;watchingJobId.current=null;activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
   }
 
   const downloadJobFile=useEffectEvent(async (id:string,name?:string)=>{
@@ -1166,11 +1213,11 @@ export default function Studio() {
     setRenderJob({phase:'prepare',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
     try {
       const finished=await watchRenderJob(id);
-      if(finished.status==='done'){await downloadJobFile(id);setNotice('Đã tải video của render đang chạy trước khi nạp lại trang.');}
-      else if(finished.status==='cancelled')setNotice('Render đã bị huỷ.');
+      if(finished.status==='done'){await downloadJobFile(id);setError('');setNotice('Đã tải video của render đang chạy trước khi nạp lại trang.');}
+      else if(finished.status==='cancelled'){setError('');setNotice('Render đã bị huỷ.');}
       else setError(finished.error || 'Render đã mất.');
     } catch(e){setError(errText(e));}
-    finally {activeJobId.current=null;forgetJobIdV2();setRenderJob(null);setBusy(false);}
+    finally {watchingJobId.current=null;activeJobId.current=null;forgetJobIdV2();setRenderJob(null);setBusy(false);}
   });
 
   // Task 6A.2: restores the authoritative V2 session. The stored document is the only
@@ -1178,6 +1225,7 @@ export default function Studio() {
   // export-range inputs are never read back out of it.
   function invalidateSessionWork() {
     ++projectGeneration.current;
+    ++exportCaptureGeneration.current;
     ++uploadSeq.current.audio;
     ++uploadSeq.current.video;
     setReadingClips(false);
@@ -1901,13 +1949,13 @@ export default function Studio() {
               {renderMode==='range' && <div className="grid gap-3 min-[480px]:grid-cols-2">
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
                   <label className="grid min-w-0 gap-1 text-sm">Bắt đầu (giây)
-                    <Input className="min-h-[44px]" type="number" min="0" max={duration} step="any" value={rangeStart} onChange={e=>setRangeStart(e.target.value)}/>
+                    <Input className="min-h-[44px]" type="number" min="0" max={exportDuration} step="any" value={rangeStart} onChange={e=>setRangeStart(e.target.value)}/>
                   </label>
                   <Button type="button" variant="outline" className="min-h-[44px]" onClick={()=>setRangeStart(time.toFixed(3))}>Lấy mốc đầu</Button>
                 </div>
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
                   <label className="grid min-w-0 gap-1 text-sm">Kết thúc (giây)
-                    <Input className="min-h-[44px]" type="number" min="0" max={duration} step="any" value={endInput} onChange={e=>setRangeEnd(e.target.value)}/>
+                    <Input className="min-h-[44px]" type="number" min="0" max={exportDuration} step="any" value={endInput} onChange={e=>setRangeEnd(e.target.value)}/>
                   </label>
                   <Button type="button" variant="outline" className="min-h-[44px]" onClick={()=>setRangeEnd(time.toFixed(3))}>Lấy mốc cuối</Button>
                 </div>
@@ -1921,7 +1969,7 @@ export default function Studio() {
             </fieldset>
             <div className="flex items-center justify-between gap-2 text-sm">
               <label htmlFor="render-duration">Thời lượng xuất</label>
-              <output id="render-duration" className="font-mono text-primary">{rangeError?'—':seconds((renderRange?renderRange.endFrame-renderRange.startFrame:length)/FPS)}</output>
+              <output id="render-duration" className="font-mono text-primary">{rangeError?'—':seconds((renderRange?renderRange.endFrame-renderRange.startFrame:exportFullFrames)/FPS)}</output>
             </div>
             {/* Task 6A.3-B.2 (§5): export readiness, actionable missing-media errors and
                 the current export status live inside the dialog, so the trigger stays
