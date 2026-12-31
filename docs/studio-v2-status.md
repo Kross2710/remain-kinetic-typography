@@ -534,4 +534,15 @@ multipart request. The App has no caller. MP4 activation and job restoration
 remain disabled. The original authorization archive had an added summary line.
 The corrected archive matches the owner message, but the correction was late.
 The [report](studio-v2-task-6a3b1-report.md) records verification and the
-[closing commit](/home/kross/6a3b1-evidence/final-integrity). Owner review pending.
+[closing commit](/home/kross/6a3b1-evidence/final-integrity). Independent review requested changes. See §27.
+
+## 27. Task 6A.3-B.1-R1 — Export identifier correction
+
+**TASK_6A3B1_R1_COMPLETE_AWAITING_FOCUSED_REACCEPTANCE** · 2026-12-31.
+Local implementation `2550d833ea5b7429c8ef3f036be2d222d50727a2` preserves
+the imported trailing percent and rejects object URLs and filesystem paths in
+clip IDs before multipart construction. The owner waived only B1-G01 timing.
+The [R1 report](studio-v2-task-6a3b1-r1-report.md) reconciles attribution,
+RED/GREEN evidence, 402 passing tests and the successful build.
+[Final identity](/home/kross/6a3b1-r1-evidence/final-integrity) records both commits.
+App export and job restoration remain disabled. B.2 integration is deferred.

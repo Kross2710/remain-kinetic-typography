@@ -1,11 +1,27 @@
 # Task 6A.3-B.1 · Native V2 export preparation
 
-**TASK_6A3B1_PARTIAL** · 2026-12-31 · Owner review pending
+**TASK_6A3B1_PARTIAL** · 2026-12-31 · Original checkpoint
 
 The preparation helper and tests are committed locally. The initial authorization
 archive included a summary line inserted between B1-G06 and B1-G07. The corrected
 archive equals the original T3 user message. The correction occurred after work
 began, so the required pre-implementation timing remains an exception.
+
+## Review correction
+
+Independent review returned REQUEST_CHANGES_TASK_6A3B1 at
+`0fc2362111234a74ea0fd6e22c5e493a46da1caa`. E04 and E07 failed there.
+The owner waived only the late archive timing under B1-G01. The chronology below
+remains unchanged. See the [R1 report](studio-v2-task-6a3b1-r1-report.md)
+and [matrix amendment](/home/kross/6a3b1-r1-evidence/REQUIREMENT_TEST_MATRIX.md)
+for the corrected candidate and current decisions.
+
+R-12's strict unknown-key checks missed forbidden values in clip.id. R-24
+tested missing clip media with dormant video and other clip sources. The
+independent probe additionally bound audio. For E10 the tracked fetch spy
+covered a separate test from the missing-clip assertion. R-26 derives from
+App.tsx exportClip. The original helper rejected a supported trailing percent
+and passed through object URLs and local paths in clip.id.
 
 ## Identity and custody
 
@@ -96,21 +112,21 @@ commit. No existing assertion, timeout, fixture or tolerance changed.
 
 | Gate | Result | Evidence |
 |---|---|---|
-| B1-G01 | Partial | Exact candidate, ancestry and live branch verified. Archive corrected late. |
-| B1-G02 | Pass | Audit, planned matrix and reconciled matrix |
+| B1-G01 | Timing waived by owner | Exact candidate, ancestry and live branch verified. Archive corrected late. |
+| B1-G02 | Failed review | Matrix attribution errors |
 | B1-G03 | Pass | Decoded document equals canonical editor output on both canvases |
 | B1-G04 | Pass | Full, inherited, selected, invalid and beyond-track intervals |
 | B1-G05 | Pass | Strict validator and two loopback admissions |
 | B1-G06 | Pass | Six templates, sparse overrides, hook, timing, perspective and strategy |
-| B1-G07 | Pass | Shared mediaId and same-name distinct bytes |
+| B1-G07 | Failed review | Imported take-100% rejected |
 | B1-G08 | Pass | Missing and pending sources fail, dormant sources survive |
 | B1-G09 | Pass | Generation and token checks, reset, replacement and URL revocation |
-| B1-G10 | Pass | Exact FormData keys, names, byte equality, SHA-256 and automatic boundary |
+| B1-G10 | Failed review | Incorrect field rejection and forbidden structural values |
 | B1-G11 | Pass | Unchanged input and history, no persistence dependency |
 | B1-G12 | Pass | Sequential reruns and retained evidence |
 | B1-G13 | Pass | 139 literal paths, renderer identity and positive controls |
 | B1-G14 | Pass | Disabled controls, stale job remains inert, empty request journal |
-| B1-G15 | Pass | Report, tracker, evidence index and custody exception |
+| B1-G15 | Failed review | Matrix and report claims required correction |
 
 - TypeScript and Node passed 401/401. Vite built 2,344 modules with the existing
   chunk-size warning. Standalone export tests passed 7/7 and both browser checks
