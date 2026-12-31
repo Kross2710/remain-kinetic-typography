@@ -1,0 +1,729 @@
+// From remotion/: node studio/test/task6a3a-r6-e2e.mjs
+//
+// Task 6A.3-A-R6 — Committed Snapshot Ownership Correction (finding F2).
+//
+// A pending project-file replacement intent owns exactly one project generation and
+// may only be spent against the committed React snapshot that carries that same
+// generation. An early lifecycle flush (pagehide / visibilitychange) that runs
+// between the synchronous intent enqueue and React's commit must NOT issue a
+// replacement transaction against the previous document: that would retire the
+// previous document's legacy recovery keys (IA-02/R2-B) and produce a stale
+// intermediate commit. The writer defers instead — the intent stays unconsumed, no
+// transaction runs, nothing is retired, no success is published — and the commit of
+// the matching snapshot wakes the writer through the ordinary autosave gate.
+//
+// The four original independent F2 probes (idle early flush, busy early flush, V1
+// metadata-only retry with an aborted incoming import, normal-order abort control)
+// are replayed here as tracked regressions with their original assertions preserved,
+// together with the task-required controls: abort after the previous document
+// committed, an identical canonical replacement with an early flush, multiple early
+// flushes with one later replacement, a quota fallback with an early flush, ordinary
+// autosave while a replacement is pending, an explicit reset before the deferred
+// snapshot becomes eligible, a foreign CAS winner after an early flush, and unchanged
+// V1 retry eligibility.
+//
+// Every scenario uses the real App controls (library Media/Project tabs, the V1
+// consent gate, a real second tab as the foreign writer) and the real IndexedDB
+// databases. Interleavings are made deterministic by the independent review's audit
+// journal (per-transaction rows with their prior `current` reads, commit/abort
+// events, a write hold, a suspended tx.oncomplete delivery, a quota-injection action)
+// plus the early-flush probe that fires a real `pagehide` from inside the incoming
+// file read, before React commits the incoming document. Assertions are bounded
+// scalars: writeIds, canonical JSON, attachment versions, blob keys and SHA-256
+// hashes, superseded sets and transaction ordering — never large Playwright objects.
+//
+// MP4 export and render-job restoration stay disabled for the whole suite.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
+import {mkdirSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {startStudioServer} from '../server.mjs';
+import {importLyrics} from '../project.mjs';
+import {cloneTemplateStyle} from '../style-templates.mjs';
+import {parseProjectFileV2, serializeProjectV2} from '../project-v2.mjs';
+import {launchBrowser, openSeedPage, readSessions, seedV1, waitBootstrap} from './v2-session-fixture.mjs';
+
+const sha = x => createHash('sha256').update(x).digest('hex');
+const digest = x => sha(JSON.stringify(x, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v));
+const eq = (a, b, msg) => assert.equal(digest(a), digest(b), msg);
+const wav = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+  'sine=frequency=635:duration=3', '-f', 'wav', 'pipe:1']);
+// The original independent F2 cast: `One`/`Final` documents with distinct clip mediaIds,
+// so the replacement that retires `clip:first` is unambiguously the incoming document's.
+const fixture = (label, key) => JSON.parse(serializeProjectV2({project: {
+  version: 2, width: 720, height: 1280, durationInFrames: 600, style: cloneTemplateStyle('classic'),
+  cues: importLyrics(`[00:00.00]${label}\n[00:08.00]Tail`, 20), sections: [],
+  renderRange: {startFrame: 15, endFrame: 480}, media: {audio: 'focus.wav'},
+  ...(key ? {videoTrack: [{id: 'item-' + key, mediaId: key, name: 'shared.mp4', sourceFrames: 60,
+    inFrame: 0, outFrame: 30, muted: true}]} : {}),
+}}));
+const A = fixture('One', 'first'), B = fixture('Middle', 'transient'), C = fixture('Final', 'last');
+const CONFLICT_TEXT = 'Phiên đã thay đổi ở tab khác.';
+const FAILED_TEXT = 'Không thể tự lưu';
+const QUOTA_TEXT = 'Không lưu được media V2';
+
+// ---- deterministic in-page audit (the independent review's journal) ----------------
+// `rows` journals every readwrite transaction of `remain-studio-v2` with its prior
+// `current` read (the intermediate-transaction evidence), `actions` injects quota
+// failures and suspends a tx.oncomplete delivery, `events` records the ordering of
+// commits, deliveries, pagehide and the takeover side effect.
+const trace = () => {
+  const j = window.journal = {active: 0, max: 0, seq: 0, rows: [], events: [], actions: [], expired: false};
+  j.note = (kind, data = {}) => j.events.push({t: performance.timeOrigin + performance.now(), kind, ...data});
+  const txFn = IDBDatabase.prototype.transaction, get = IDBObjectStore.prototype.get,
+    put = IDBObjectStore.prototype.put;
+  const byTx = new WeakMap();
+  IDBDatabase.prototype.transaction = function (...args) {
+    const tx = txFn.apply(this, args);
+    if (this.name === 'remain-studio-v2' && tx.mode === 'readwrite') {
+      const row = {n: ++j.seq}; j.rows.push(row); byTx.set(tx, row);
+      j.max = Math.max(j.max, ++j.active); j.note('begin', {n: row.n});
+      for (const kind of ['complete', 'abort']) tx.addEventListener(kind, () => {
+        --j.active; row.status = kind; j.note(kind, {n: row.n, id: row.id || null});
+      });
+    }
+    return tx;
+  };
+  IDBObjectStore.prototype.get = function (key) {
+    const q = get.call(this, key), row = byTx.get(this.transaction);
+    if (row && key === 'current' && this.name === 'session' && !('seen' in row)) {
+      row.seen = true;
+      q.addEventListener('success', () => { row.prior = q.result?.writeId ?? null; j.note('read-current', {n: row.n, prior: row.prior}); });
+    }
+    return q;
+  };
+  IDBObjectStore.prototype.put = function (record, key) {
+    const tx = this.transaction, row = byTx.get(tx);
+    if (!row || this.name !== 'session' || key !== 'current') return put.call(this, record, key);
+    const action = j.actions.shift() || 'normal';
+    Object.assign(row, {action, id: record.writeId, doc: JSON.parse(record.json),
+      retired: record.supersededLegacyMedia, versions: record.attachmentVersions});
+    j.note('attempt', {n: row.n, id: row.id, action});
+    if (action === 'quota') throw new DOMException('quota injection', 'QuotaExceededError');
+    const result = put.call(this, record, key);
+    const complete = tx.oncomplete;
+    if (!complete) throw new Error('no engine completion');
+    tx.oncomplete = function (e) {
+      const deliver = () => { j.note('delivery', {n: row.n}); row.delivered = true; complete.call(tx, e); };
+      if (action.includes('pause')) { j.resume = deliver; j.note('suspended', {n: row.n}); } else deliver();
+    };
+    if (action.includes('hold')) {
+      const until = performance.now() + 15000;
+      j.held = true; j.note('held', {n: row.n});
+      const spin = () => {
+        if (performance.now() > until) { j.expired = true; tx.abort(); return; }
+        if (j.abort) { j.abort = false; j.held = false; j.note('requested-abort', {n: row.n}); tx.abort(); return; }
+        if (j.held) get.call(this, 'current').onsuccess = spin;
+      };
+      result.addEventListener('success', spin);
+    }
+    return result;
+  };
+  window.addEventListener('pagehide', () => j.note('pagehide'), true);
+};
+const audit = p => p.evaluate(() => {
+  const {active, max, rows, events, expired} = journal;
+  return {active, max, rows, events, expired};
+});
+const tab = (p, name) => p.locator('.library').getByRole('tab', {name, exact: true}).click();
+const frames = p => p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+const alert = p => p.locator('.panel[role=alert]').filter({hasText: CONFLICT_TEXT});
+const pagehide = p => p.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+const plan = (p, ...actions) => p.evaluate(a => { journal.actions = a; }, actions);
+const hold = p => p.waitForFunction(() => journal.held && journal.active === 1);
+const paused = p => p.waitForFunction(() => !!journal.resume && !journal.active);
+const resume = p => p.evaluate(() => { const fn = journal.resume; delete journal.resume; fn(); });
+const done = async (p, count) => {
+  await p.waitForFunction(n => journal.rows.length >= n && !journal.active && !journal.resume, count);
+  await frames(p);
+  const j = await audit(p);
+  assert.equal(j.expired, false, 'a hold expired');
+  assert.equal(j.max, 1, 'a single serialized writer');
+  assert.equal(j.rows.length, count, `expected ${count} transactions, got ${j.rows.length}`);
+  return j.rows;
+};
+const imported = async (p, name, doc) => {
+  await tab(p, 'Project');
+  await p.setInputFiles('#lib-project-file',
+    {name: name + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc))});
+  await p.waitForFunction(s => document.querySelector('footer > div')?.textContent.includes('Đã nạp ' + s + '.json.'), name);
+  await frames(p);
+  await p.evaluate(name => { journal.note('accepted', {name}); }, name);
+};
+const attach = async p => {
+  await tab(p, 'Media');
+  await p.setInputFiles('#lib-audio-file', {name: 'focus.wav', mimeType: 'audio/wav', buffer: wav});
+};
+async function portable(p) {
+  await tab(p, 'Project');
+  const d = p.waitForEvent('download');
+  await p.locator('.library').getByRole('button', {name: 'Lưu project', exact: true}).click();
+  const text = readFileSync(await (await d).path(), 'utf8');
+  parseProjectFileV2(text);
+  return JSON.parse(text);
+}
+let ev;
+async function snapshot(p, label) {
+  const s = (await readSessions(p)).v2;
+  assert.ok(s.current?.writeId, `snapshot ${label}: a durable record exists`);
+  const v = {id: s.current.writeId, doc: JSON.parse(s.current.json),
+    keys: [...s.current.supersededLegacyMedia].sort(), versions: s.current.attachmentVersions,
+    blobs: s.blobHashes, blobKeys: s.blobKeys};
+  ev[label] = v;
+  return v;
+}
+function expected(v, doc, clips = [], audio = false) {
+  eq(v.doc, doc, 'canonical document');
+  eq(v.keys, ['audio', 'video', ...clips.map(x => 'clip:' + x)].sort(), 'supersession');
+  eq(v.blobKeys, audio ? ['audio'] : [], 'blob keys');
+  if (audio) {
+    assert.equal(v.blobs.audio.hash, sha(wav));
+    assert.ok(v.blobs.audio.version);
+    eq(v.versions, {audio: v.blobs.audio.version}, 'blob version');
+  } else {
+    eq(v.versions, {}, 'empty attachment versions');
+    eq(v.blobs, {}, 'empty blobs');
+  }
+}
+async function verify(p, id, doc, keys, audio = false, conflict = 0) {
+  const s = await snapshot(p, 'final');
+  expected(s, doc, keys, audio);
+  assert.equal(s.id, id);
+  assert.equal(await alert(p).count(), conflict);
+  ev.local = await portable(p);
+  if (!conflict) eq(ev.local, s.doc, 'visible export before reload');
+  ev.journal = await audit(p);
+  assert.equal(ev.journal.expired, false);
+  await p.reload();
+  await waitBootstrap(p, 'ready');
+  await frames(p);
+  eq(await snapshot(p, 'reload'), s, 'durable readback');
+  ev.exported = await portable(p);
+  eq(ev.exported, s.doc, 'reloaded export');
+  await pagehide(p);
+  await frames(p);
+  eq(await snapshot(p, 'idleReload'), s, 'stable reload');
+  assert.equal(await alert(p).count(), 0);
+}
+async function changed(p, old, label) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const s = (await readSessions(p)).v2;
+    if (s.current?.writeId && s.current.writeId !== old.id) return snapshot(p, label);
+    await p.waitForTimeout(40);
+  }
+  assert.fail(`No commit: ${label}`);
+}
+/** The early-flush probe: a real `pagehide` is dispatched from inside the incoming
+ *  file read — after the intent was enqueued synchronously, before React commits the
+ *  incoming document. With `occupied` the probe also resumes a suspended delivery,
+ *  proving the flush ran while the writer was busy. */
+async function earlyFlush(p, occupied) {
+  await p.evaluate(occupied => {
+    const real = File.prototype.text;
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key === 'remain-studio-v2-job-id') journal.note('takeover-side-effect');
+      return remove.call(this, key);
+    };
+    const channel = new MessageChannel();
+    channel.port1.onmessage = ({data}) => {
+      journal.note('browser-task', {data, footer: document.querySelector('footer > div')?.textContent.slice(0, 80)});
+      if (data === 'hide') window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+      if (data === 'resume') { const fn = journal.resume; delete journal.resume; fn(); }
+    };
+    File.prototype.text = async function () {
+      const text = await real.call(this);
+      if (this.name === 'incoming.json') {
+        journal.note('file-read');
+        channel.port2.postMessage('hide');
+        if (occupied) channel.port2.postMessage('resume');
+      }
+      return text;
+    };
+  }, occupied);
+}
+const boot = async p => {
+  await p.goto(origin);
+  await waitBootstrap(p, 'ready');
+  await frames(p);
+  await p.waitForFunction(() => journal.active === 0);
+  (ev.bootstrap ??= []).push(await audit(p));
+  await p.evaluate(() => {
+    if (journal.rows.some(r => r.id)) throw new Error('unexpected current write during boot');
+    journal.rows = []; journal.events = []; journal.max = 0; journal.seq = 0;
+  });
+};
+
+// ---- scenarios ----------------------------------------------------------------------
+const SCENARIOS = {
+  // 1. Original independent F2 probe (idle): an early lifecycle flush from inside the
+  //    incoming file read. The writer must defer — the previous clip is retired only
+  //    with the incoming document, in exactly two committed documents.
+  async 'f2-idle-early-flush'(p) {
+    await boot(p);
+    await imported(p, 'prior', A);
+    await done(p, 1);
+    const prior = await snapshot(p, 'prior');
+    expected(prior, A, []);
+    await earlyFlush(p, false);
+    await imported(p, 'incoming', C);
+    await p.waitForFunction(() => journal.rows.length >= 2 && !journal.active && !journal.resume);
+    await p.waitForTimeout(900);
+    const j = await audit(p);
+    const committed = j.rows.filter(r => r.id && r.status === 'complete');
+    ev.docs = committed.map(r => [r.doc.cues[0].text, r.retired]);
+    await verify(p, committed.at(-1).id, C, ['first']);
+    const takeover = j.events.findIndex(e => e.kind === 'takeover-side-effect');
+    const hide = j.events.findIndex(e => e.kind === 'pagehide');
+    assert.ok(takeover >= 0 && hide > takeover, 'pagehide must follow accepted file');
+    assert.equal(committed.length, 2,
+      `the early flush must not commit the stale document, got: ${ev.docs.map(d => d[0])}`);
+    assert.equal(committed.find(r => r.retired.includes('clip:first'))?.doc.cues[0].text, 'Final',
+      'the previous clip must first retire with the incoming document');
+  },
+
+  // 2. Original independent F2 probe (busy): the same early flush while the writer is
+  //    occupied (the first write's delivery is suspended). No stale intermediate
+  //    document may appear; the held delivery resolves after the early flush.
+  async 'f2-busy-early-flush'(p) {
+    await boot(p);
+    await plan(p, 'pause');
+    await imported(p, 'prior', A);
+    await paused(p);
+    const prior = await snapshot(p, 'prior');
+    expected(prior, A, []);
+    await earlyFlush(p, true);
+    await imported(p, 'incoming', C);
+    await p.waitForFunction(() => journal.rows.length >= 2 && !journal.active && !journal.resume);
+    await p.waitForTimeout(900);
+    const j = await audit(p);
+    const committed = j.rows.filter(r => r.id && r.status === 'complete');
+    ev.docs = committed.map(r => [r.doc.cues[0].text, r.retired]);
+    await verify(p, committed.at(-1).id, C, ['first']);
+    const takeover = j.events.findIndex(e => e.kind === 'takeover-side-effect');
+    const hide = j.events.findIndex(e => e.kind === 'pagehide');
+    assert.ok(takeover >= 0 && hide > takeover, 'pagehide must follow accepted file');
+    assert.ok(j.events.findIndex(e => e.kind === 'delivery') > hide,
+      'the held delivery resolves after the early flush');
+    assert.equal(committed.length, 2, `no stale intermediate document, got: ${ev.docs.map(d => d[0])}`);
+    assert.equal(committed.find(r => r.retired.includes('clip:first'))?.doc.cues[0].text, 'Final',
+      'the previous clip must first retire with the incoming document');
+  },
+
+  // 3. Original independent F2 probe (V1 retry): a metadata-only migration keeps the
+  //    legacy audio recovery available; an early flush must not retire it against the
+  //    stale document, and the incoming import aborts for real. The prior document and
+  //    its recovery stay valid and the retry in a second tab still recovers the Blob.
+  async 'f2-v1-retry-early-flush'(p) {
+    await openSeedPage(p, origin);
+    await seedV1(p, {cueText: '[00:00.00]Legacy',
+      media: {audio: {name: 'focus.wav', version: 'legacy-audio', bytesBase64: wav.toString('base64')}}});
+    const v1 = (await readSessions(p)).v1;
+    assert.equal(v1.blobHashes.audio.hash, sha(wav));
+    await p.goto(origin);
+    await waitBootstrap(p, 'consent');
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (x, k) {
+        if (this.name === 'media' && k === 'audio' && this.transaction.db.name === 'remain-studio-v2') {
+          throw new DOMException('quota injection', 'QuotaExceededError');
+        }
+        return put.call(this, x, k);
+      };
+    });
+    await p.getByRole('button', {name: 'Đồng ý chuyển sang V2', exact: true}).click();
+    await waitBootstrap(p, 'ready');
+    await frames(p);
+    const pre = await snapshot(p, 'pre');
+    eq(pre.keys, []); eq(pre.blobs, {});
+    assert.equal(pre.doc.cues[0].text, 'Legacy');
+    assert.equal((await readSessions(p)).v2.migration.canRetryMediaCopy, true);
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (x, k) {
+        const q = put.call(this, x, k);
+        if (this.transaction.db.name === 'remain-studio-v2' && k === 'current'
+            && JSON.parse(x.json).cues[0].text === 'Final') {
+          journal.note('abort-incoming', {id: x.writeId});
+          this.transaction.abort();
+        }
+        return q;
+      };
+    });
+    await earlyFlush(p, false);
+    await imported(p, 'incoming', C);
+    await p.locator('.panel[role=alert]').filter({hasText: FAILED_TEXT}).waitFor();
+    await p.waitForFunction(() => !journal.active);
+    await p.waitForTimeout(650);
+    ev.journal = await audit(p);
+    assert.ok(ev.journal.rows.some(r => r.doc?.cues[0].text === 'Final' && r.status === 'abort'),
+      'the incoming replacement transaction aborts for real');
+    const after = await snapshot(p, 'postAbort');
+    eq(after.doc, pre.doc, 'the committed prior document survives the abort');
+    assert.equal((await readSessions(p)).v2.migration.canRetryMediaCopy, true,
+      'the deferred early flush must not consume retry eligibility');
+    // A second tab opens the durable winner while the losing tab is still alive.
+    const q = await p.context().newPage();
+    await boot(q);
+    eq(await snapshot(q, 'otherInitial'), after);
+    await q.reload();
+    await waitBootstrap(q, 'ready');
+    await frames(q);
+    eq(await snapshot(q, 'reload'), after);
+    eq(await portable(q), pre.doc);
+    const retry = q.getByRole('button', {name: 'Thử sao chép lại media V1', exact: true});
+    await retry.click();
+    await retry.waitFor({state: 'hidden'});
+    await waitBootstrap(q, 'ready');
+    await frames(q);
+    const recovered = await snapshot(q, 'recovered');
+    eq(recovered.doc, pre.doc);
+    eq((await readSessions(q)).v1, v1);
+    ev.other = await audit(q);
+    await q.close();
+    assert.equal(recovered.blobs.audio?.hash, sha(wav),
+      'uncommitted import must leave the prior valid recovery available');
+    assert.equal(after.id, pre.id);
+    eq(after.keys, pre.keys);
+  },
+
+  // 4. Original independent control (normal order): no early flush; the incoming
+  //    import's transaction aborts for real after the prior document committed. Same
+  //    durability guarantees as scenario 3 without the early-flush interleave.
+  async 'f2-normal-order-abort'(p) {
+    await openSeedPage(p, origin);
+    await seedV1(p, {cueText: '[00:00.00]Legacy',
+      media: {audio: {name: 'focus.wav', version: 'legacy-audio', bytesBase64: wav.toString('base64')}}});
+    const v1 = (await readSessions(p)).v1;
+    assert.equal(v1.blobHashes.audio.hash, sha(wav));
+    await p.goto(origin);
+    await waitBootstrap(p, 'consent');
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (x, k) {
+        if (this.name === 'media' && k === 'audio' && this.transaction.db.name === 'remain-studio-v2') {
+          throw new DOMException('quota injection', 'QuotaExceededError');
+        }
+        return put.call(this, x, k);
+      };
+    });
+    await p.getByRole('button', {name: 'Đồng ý chuyển sang V2', exact: true}).click();
+    await waitBootstrap(p, 'ready');
+    await frames(p);
+    const pre = await snapshot(p, 'pre');
+    eq(pre.keys, []); eq(pre.blobs, {});
+    assert.equal(pre.doc.cues[0].text, 'Legacy');
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (x, k) {
+        const q = put.call(this, x, k);
+        if (this.transaction.db.name === 'remain-studio-v2' && k === 'current'
+            && JSON.parse(x.json).cues[0].text === 'Final') {
+          journal.note('abort-incoming', {id: x.writeId});
+          this.transaction.abort();
+        }
+        return q;
+      };
+    });
+    await imported(p, 'incoming', C);
+    await pagehide(p);
+    await p.locator('.panel[role=alert]').filter({hasText: FAILED_TEXT}).waitFor();
+    await p.waitForFunction(() => !journal.active);
+    await p.waitForTimeout(650);
+    ev.journal = await audit(p);
+    assert.ok(ev.journal.rows.some(r => r.doc?.cues[0].text === 'Final' && r.status === 'abort'));
+    const after = await snapshot(p, 'postAbort');
+    eq(after.doc, pre.doc);
+    const q = await p.context().newPage();
+    await boot(q);
+    eq(await snapshot(q, 'otherInitial'), after);
+    await q.reload();
+    await waitBootstrap(q, 'ready');
+    await frames(q);
+    eq(await snapshot(q, 'reload'), after);
+    eq(await portable(q), pre.doc);
+    const retry = q.getByRole('button', {name: 'Thử sao chép lại media V1', exact: true});
+    await retry.click();
+    await retry.waitFor({state: 'hidden'});
+    await waitBootstrap(q, 'ready');
+    await frames(q);
+    const recovered = await snapshot(q, 'recovered');
+    eq(recovered.doc, pre.doc);
+    eq((await readSessions(q)).v1, v1);
+    ev.other = await audit(q);
+    await q.close();
+    assert.equal(recovered.blobs.audio?.hash, sha(wav));
+    assert.equal(after.id, pre.id);
+    eq(after.keys, pre.keys);
+  },
+
+  // 5. Control — abort after the previous document committed: the incoming replacement
+  //    transaction aborts for real; nothing about the aborted document becomes durable,
+  //    the previous valid document survives, and an abort is not a conflict.
+  async 'f2-abort-after-commit'(p) {
+    await boot(p);
+    await imported(p, 'prior', A);
+    await done(p, 1);
+    const prior = await snapshot(p, 'prior');
+    expected(prior, A, []);
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (x, k) {
+        if (this.transaction.db.name === 'remain-studio-v2' && k === 'current'
+            && JSON.parse(x.json).cues[0].text === 'Final') {
+          journal.note('abort-incoming', {id: x.writeId});
+          this.transaction.abort();
+        }
+        return put.call(this, x, k);
+      };
+    });
+    await imported(p, 'incoming', C);
+    await p.locator('.panel[role=alert]').filter({hasText: FAILED_TEXT}).waitFor();
+    await p.waitForFunction(() => !journal.active);
+    await p.waitForTimeout(650);
+    ev.journal = await audit(p);
+    assert.ok(ev.journal.rows.some(r => r.doc?.cues[0].text === 'Final' && r.status === 'abort'),
+      'the incoming replacement transaction aborts for real');
+    const after = await snapshot(p, 'postAbort');
+    eq(after.doc, prior.doc, 'the committed previous document survives the abort');
+    assert.equal(after.id, prior.id, 'the durable writeId is unchanged');
+    eq(after.keys, prior.keys);
+    eq(after.versions, prior.versions);
+    assert.equal(await alert(p).count(), 0, 'an abort is not a conflict');
+  },
+
+  // 6. Control — identical canonical replacement with an early flush: dedup must NOT
+  //    swallow the replacement (the identical import still owns the previous document's
+  //    boundary), and the early flush must not commit the stale document first.
+  async 'f2-identical-canonical-early-flush'(p) {
+    await boot(p);
+    await imported(p, 'prior', A);
+    await done(p, 1);
+    const prior = await snapshot(p, 'prior');
+    expected(prior, A, []);
+    await earlyFlush(p, false);
+    await imported(p, 'incoming', A);
+    await p.waitForFunction(() => journal.rows.length >= 2 && !journal.active && !journal.resume);
+    await p.waitForTimeout(900);
+    const j = await audit(p);
+    const committed = j.rows.filter(r => r.id && r.status === 'complete');
+    ev.docs = committed.map(r => [r.doc.cues[0].text, r.retired]);
+    assert.equal(committed.length, 2,
+      `the early flush must not commit the stale document; the identical replacement commits once, got: ${ev.docs.map(d => d[0])}`);
+    assert.deepEqual(committed[1].doc, A, 'the identical canonical replacement still commits');
+    assert.ok(committed[1].retired.includes('clip:first'),
+      `an identical replacement is not deduplicated away: ${committed[1].retired}`);
+    const state = await snapshot(p, 'state');
+    expected(state, A, ['first']);
+    await verify(p, state.id, A, ['first']);
+  },
+
+  // 7. Control — multiple early flushes with one later replacement: flushes without a
+  //    pending intent stay deduplicated; flushes with a pending intent defer; exactly
+  //    one replacement commits after the snapshot becomes eligible.
+  async 'f2-multiple-flushes-one-replacement'(p) {
+    await boot(p);
+    await imported(p, 'prior', A);
+    await done(p, 1);
+    const prior = await snapshot(p, 'prior');
+    expected(prior, A, []);
+    for (let i = 0; i < 3; i++) { await pagehide(p); await frames(p); }
+    await p.waitForTimeout(400);
+    assert.equal((await audit(p)).rows.length, 1, 'flushes without a pending intent do not churn the record');
+    await earlyFlush(p, false);
+    await imported(p, 'incoming', B);
+    await p.waitForFunction(() => journal.rows.length >= 2 && !journal.active && !journal.resume);
+    await p.waitForTimeout(900);
+    const j = await audit(p);
+    assert.equal(j.max, 1, 'a single serialized writer');
+    assert.equal(j.expired, false);
+    const committed = j.rows.filter(r => r.id && r.status === 'complete');
+    assert.equal(committed.length, 2,
+      `multiple early flushes coalesce into one replacement, got: ${committed.map(r => r.doc.cues[0].text)}`);
+    assert.deepEqual(committed[1].doc, B, 'the single replacement carries the newest accepted document');
+    assert.ok(committed[1].retired.includes('clip:first'), 'it owns the previous document boundary');
+    await verify(p, committed.at(-1).id, B, ['first']);
+  },
+
+  // 8. Control — quota fallback with an early flush: the deferred flush issues no stale
+  //    transaction; the post-commit replacement's first attempt hits the quota and the
+  //    metadata-only fallback commits atomically with the supersession, exactly once.
+  async 'f2-quota-fallback-early-flush'(p) {
+    await boot(p);
+    await imported(p, 'prior', A);
+    await done(p, 1);
+    const prior = await snapshot(p, 'prior');
+    expected(prior, A, []);
+    await plan(p, 'quota');
+    await earlyFlush(p, false);
+    await imported(p, 'incoming', C);
+    await p.waitForFunction(() => journal.rows.length >= 3 && !journal.active && !journal.resume);
+    await p.waitForTimeout(900);
+    const j = await audit(p);
+    assert.equal(j.max, 1, 'a single serialized writer');
+    assert.equal(j.expired, false);
+    assert.equal(j.rows.length, 3,
+      `no stale transaction during the gap; quota abort then metadata-only fallback, got ${j.rows.length}`);
+    assert.equal(j.rows[0].doc.cues[0].text, 'One');
+    assert.equal(j.rows[1].action, 'quota');
+    assert.equal(j.rows[1].status, 'abort');
+    assert.equal(j.rows[2].doc.cues[0].text, 'Final', 'the metadata-only fallback commits the incoming document');
+    assert.ok(j.rows[2].retired.includes('clip:first'), 'the fallback commits atomically with the supersession');
+    const state = await snapshot(p, 'state');
+    eq(state.blobKeys, [], 'the metadata-only fallback stores no Blob');
+    assert.deepEqual(state.blobs, {}, 'no media Blob survives the fallback');
+    eq(state.versions, {}, 'no attachment version survives the fallback');
+    await tab(p, 'Project');
+    await p.getByTestId('workspace-library').getByText(QUOTA_TEXT, {exact: false}).waitFor();
+    await verify(p, state.id, C, ['first']);
+  },
+
+  // 9. Control — ordinary autosave while a replacement is pending: the first write's
+  //    delivery is suspended; the pending intent's wake-ups (including a lifecycle
+    //    flush) must not issue a stale transaction; after the delivery resolves the
+    //    intent commits against its own eligible snapshot.
+  async 'f2-ordinary-autosave-while-pending'(p) {
+    await boot(p);
+    await plan(p, 'pause');
+    await imported(p, 'prior', A);
+    await paused(p);
+    const first = await snapshot(p, 'prior');
+    expected(first, A, []);
+    await imported(p, 'incoming', B);
+    await pagehide(p);
+    await p.waitForTimeout(650);
+    const j = await audit(p);
+    assert.equal(j.rows.length, 1, 'the pending replacement never issues a stale transaction');
+    assert.equal(j.max, 1, 'a single serialized writer');
+    await resume(p);
+    const rows = await done(p, 2);
+    assert.equal(rows[0].id, first.id);
+    assert.equal(rows[1].doc.cues[0].text, 'Middle',
+      'the pending intent commits after its snapshot becomes eligible');
+    assert.ok(rows[1].retired.includes('clip:first'), 'it owns the previous document boundary');
+    await verify(p, rows[1].id, B, ['first']);
+  },
+
+  // 10. Control — an explicit reset while the writer is held: the takeover cancels the
+  //     obsolete pending replacement intent (a reset is not a project-file import); the
+  //     cancelled import never commits and retires nothing; the deferred flush and the
+  //     held delivery issue no stale transaction; the reset's own save stays ordinary.
+  async 'f2-explicit-reset-before-eligible'(p) {
+    await boot(p);
+    await plan(p, 'pause');
+    await imported(p, 'incoming', A);
+    await paused(p);
+    await earlyFlush(p, false);
+    await pagehide(p);
+    await frames(p);
+    assert.equal((await audit(p)).rows.length, 1,
+      'the held delivery and the deferred flush issue no extra transaction');
+    await imported(p, 'incoming', B);
+    await tab(p, 'Project');
+    await p.getByRole('button', {name: 'Bắt đầu lại', exact: true}).click();
+    await resume(p);
+    await p.waitForFunction(() => journal.rows.length >= 2 && !journal.active && !journal.resume,
+      null, {timeout: 10000});
+    await frames(p);
+    const j = await audit(p);
+    assert.equal(j.rows.length, 2, 'the cancelled intent never commits; the reset saves ordinarily');
+    assert.equal(j.rows[0].doc.cues[0].text, 'One');
+    assert.notEqual(j.rows[1].doc.cues[0].text, 'Middle', 'the reset document, not the cancelled import, commits');
+    const state = await snapshot(p, 'afterReset');
+    eq(state.keys, ['audio', 'video'], 'the reset retires nothing new');
+    assert.equal(await alert(p).count(), 0);
+  },
+
+  // 11. Control — a foreign CAS winner after a deferred replacement: the held first
+  //     delivery is durable; the second import's intent stays pending; a foreign tab
+  //     wins the boundary with an attach; when the held delivery resolves, the pending
+  //     replacement attempts CAS against the foreign winner, commits nothing, and
+  //     surfaces the conflict through the existing conflict handling.
+  async 'f2-foreign-cas-after-early-flush'(p, ctx) {
+    await boot(p);
+    await plan(p, 'pause');
+    await imported(p, 'incoming', A);
+    await paused(p);
+    const first = await snapshot(p, 'suspended');
+    eq(first.doc, A);
+    await earlyFlush(p, false);
+    await pagehide(p);
+    await frames(p);
+    assert.equal((await audit(p)).rows.length, 1, 'the deferred flush issues no stale transaction');
+    await imported(p, 'incoming', B);
+    const q = await ctx.newPage();
+    await boot(q);
+    await attach(q);
+    const winner = await changed(q, first, 'foreign attach');
+    eq(winner.doc, A, 'the foreign winner carries the same document plus the new Blob');
+    assert.equal(winner.blobs.audio.hash, sha(wav));
+    await resume(p);
+    await p.waitForFunction(() => !journal.active && !journal.resume);
+    await frames(p);
+    const j = await audit(p);
+    assert.equal(j.rows.length, 2, 'the deferred replacement attempts CAS exactly once');
+    assert.equal(j.rows[0].id, first.id);
+    assert.equal(j.rows[1].id, undefined, 'the CAS loser commits nothing');
+    assert.equal(j.rows[1].prior, winner.id, 'it read the foreign winner as its prior');
+    assert.equal(j.rows[1].status, 'complete');
+    await alert(p).waitFor();
+    assert.equal(await alert(p).count(), 1, 'the foreign winner surfaces through the existing conflict handling');
+    const state = await readSessions(p);
+    assert.equal(state.v2.current.writeId, winner.id, 'the foreign winner stays durable');
+    eq(JSON.parse(state.v2.current.json), A);
+    await q.close();
+  },
+};
+
+// ---- harness ----------------------------------------------------------------------
+const EVIDENCE = process.env.EVIDENCE
+  ? (process.env.EVIDENCE.startsWith('/') ? process.env.EVIDENCE : join(process.cwd(), process.env.EVIDENCE))
+  : null;
+if (EVIDENCE) mkdirSync(EVIDENCE, {recursive: true});
+const server = await startStudioServer({port: 0, bindHost: '127.0.0.1', dev: true});
+const origin = `http://127.0.0.1:${server.address().port}`;
+if (EVIDENCE) await writeFile(join(EVIDENCE, 'media-hashes.json'), JSON.stringify({wav: sha(wav)}, null, 2));
+let browser;
+try {
+  browser = await launchBrowser();
+  console.log('Chromium', browser.version(), origin);
+  const only = process.argv.slice(2);
+  for (const [name, fn] of Object.entries(SCENARIOS)) {
+    if (only.length && !only.includes(name)) continue;
+    const ctx = await browser.newContext({viewport: {width: 1440, height: 900}});
+    ctx.setDefaultTimeout(10000);
+    ev = {name, errors: [], renders: []};
+    const started = Date.now();
+    ctx.on('page', page => page.on('pageerror', e => ev.errors.push(e.message.slice(0, 250))));
+    ctx.on('request', r => { if (r.url().includes('/api/render')) ev.renders.push(r.url()); });
+    await ctx.addInitScript(trace);
+    const p = await ctx.newPage();
+    try {
+      await fn(p, ctx);
+      assert.deepEqual(ev.errors, [], `uncaught page errors in ${name}`);
+      assert.deepEqual(ev.renders, [], `MP4 export disabled in ${name}`);
+      console.log('PASS', name, Date.now() - started);
+      if (EVIDENCE) await writeFile(join(EVIDENCE, `${name}.json`), JSON.stringify({
+        name, status: 'pass', ms: Date.now() - started, pageErrors: ev.errors,
+        end: await audit(p).catch(() => null),
+      }, null, 2));
+    } catch (error) {
+      console.error('FAIL', name, String(error?.stack ?? error).slice(0, 1000));
+      process.exitCode = 1;
+      if (EVIDENCE) await writeFile(join(EVIDENCE, `${name}.json`), JSON.stringify({
+        name, status: 'fail', ms: Date.now() - started, pageErrors: ev.errors,
+        message: String(error?.message ?? error), end: await audit(p).catch(() => null),
+      }, null, 2));
+    } finally {
+      await ctx.close();
+    }
+  }
+} finally {
+  await browser?.close();
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+}

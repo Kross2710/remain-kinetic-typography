@@ -840,6 +840,11 @@ export default function Studio() {
   // increase, so a completing writer operation can consume only the intent it
   // captured — never a newer import's intent (F1).
   const writer=useRef({running:null as Promise<boolean>|null,pending:false,conflict:false,replacement:0});
+  // F2: the generation advances synchronously inside the import handler, before
+  // React commits the replacement document. This ref tracks the generation of the
+  // render that was last committed, so a writer can tell whether a pending
+  // replacement intent is eligible against the snapshot its closure holds.
+  const committedGeneration=useRef(0);
   const [saveState,setSaveState]=useState<'idle'|'pending'|'failed'|'conflict'>('idle');
   useLayoutEffect(()=>{
     if(lastSave.current.applied!==sessionApplied){
@@ -847,6 +852,9 @@ export default function Studio() {
       viewTouched.current=false;
     }
   },[sessionApplied,sessionContent]);
+  // F2: after every commit the committed render's generation becomes the
+  // eligibility boundary for a pending replacement intent.
+  useLayoutEffect(()=>{committedGeneration.current=projectGeneration.current;});
 
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
   const canExport=!exportUnavailable;
@@ -1137,6 +1145,13 @@ export default function Studio() {
     // recovery candidates. The intent lives on this same serialized queue, so it
     // survives coalescing with a held or in-flight ordinary save.
     const replacement=queue.replacement;
+    // F2: a replacement intent is only eligible against the render it was
+    // enqueued for. While a newer generation has not been committed yet, this
+    // closure still holds the previous document; defer without consuming the
+    // intent so the ordinary autosave gate retries it against the committed
+    // replacement, instead of retiring the previous document's legacy recovery
+    // candidates against a stale snapshot.
+    if(replacement&&committedGeneration.current!==projectGeneration.current)return false;
     if(!replacement&&lastSave.current.content===sessionContent&&!viewTouched.current)return true;
     const generation=projectGeneration.current;
     const record=buildSessionRecordV2({project:canonicalProject,length:canonicalProject.durationInFrames,media:persistedMedia,view,savedAt:Date.now()});
