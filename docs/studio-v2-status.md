@@ -524,3 +524,14 @@ The independent review of `1fdb3f7d0e40ce64d25b3fb63de4863b9080c4fa` confirmed F
 Test commit `a5bb72ee38ba46ac32e7ed1c29eaccc8f00362bb` strengthened the original suite and added two distinct schedules. It checks pre-render pagehide and hidden visibility, delivery in the same task, held coalescing, reset, ordinary edits, late media probes, actual recovery versions and archive integrity. It preserves compact transaction journals across reload. The revised suite passed 13/13. The same tests exposed 7 historical F2 failures on R5 with 6 passing controls. Twelve test-local trace mutations were detected.
 
 Standard check passed 394/394 and the build passed. R2-B, R4 and R5 passed 21/21, 17/17 and 13/13. Original F2 passed 4/4, F1 3/3, discriminators 4/4 and independent A–F 7/7. The [R7 report](studio-v2-task-6a3a-r7-report.md) records retained evidence for unchanged gates including frozen preview parity, the earlier latest-selection observation, the corrected counts and [final commit identity](/home/kross/6a3a-r7-evidence/final/history.txt). Production bytes and all 139 protected paths are unchanged since R6. No independent acceptance is claimed. Task 6A.3-B remains on hold and MP4 and render-job restoration remain disabled.
+
+## 26. Task 6A.3-B.1 — Export snapshot and multipart contract
+
+**TASK_6A3B1_PARTIAL** · 2026-12-31. Local implementation
+`8c1f590ae3fb2e9cb79f668e534c3e4fd502c1c1` prepares immutable canonical V2
+snapshots, resolves media by ownership and mediaId, and builds the existing
+multipart request. The App has no caller. MP4 activation and job restoration
+remain disabled. The original authorization archive had an added summary line.
+The corrected archive matches the owner message, but the correction was late.
+The [report](studio-v2-task-6a3b1-report.md) records verification and the
+[closing commit](/home/kross/6a3b1-evidence/final-integrity). Owner review pending.
