@@ -234,7 +234,7 @@ try {
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(appUrl);
     await page.locator('.workspace').waitFor();
-    // Initial workspace: disabled export/undo/redo controls are visible here.
+    // Initial workspace: the live export trigger and history controls are visible here.
     await page.screenshot({path:shot('app-main-1366x768.png')});
     await page.setViewportSize({width:1440,height:900});
     await page.waitForTimeout(150);

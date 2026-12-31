@@ -18,7 +18,8 @@
 // completion callbacks and media probes. The original independent runners are
 // replayed separately. EVIDENCE retains compact journals across navigation.
 //
-// MP4 export and render-job restoration stay disabled for the whole suite.
+// Native MP4 export is live since 6A.3-B.2, but this suite never exports (it tracks
+// zero /api/render requests throughout); render-job restoration stays disabled until B.3.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -939,7 +940,7 @@ try {
     try {
       await fn(p, ctx);
       assert.deepEqual(ev.errors, [], `uncaught page errors in ${name}`);
-      assert.deepEqual(ev.renders, [], `MP4 export disabled in ${name}`);
+      assert.deepEqual(ev.renders, [], `unexpected render request in ${name} (suite never exports)`);
       ev.journal ??= await audit(p);
       assert.equal(ev.journal.max, 1);
       assert.equal(ev.journal.active, 0);

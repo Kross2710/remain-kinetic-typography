@@ -39,6 +39,7 @@ import {storedLengthFrames,type MediaSnapshot,type StoredMedia} from './session.
 import {buildSessionRecordV2,forgetJobIdV2,loadSessionV2,QUOTA_NOTICE_V2,readJobIdV2,readLegacyV1Backup,rememberJobIdV2,replaceProjectDocumentV2,saveSessionV2} from './session-v2.mjs';
 import {BOOTSTRAP_CONSENT,BOOTSTRAP_FAILED,BOOTSTRAP_LOADING,BOOTSTRAP_MIGRATING,BOOTSTRAP_READY,bootstrapV2Session,runV1Migration} from './v2-bootstrap.mjs';
 import {clipSpans,moveClip,muteClip,removeClip,splitClip,trimClip,validateVideoTrack,videoTrackFrames,type VideoClip} from './video-track.mjs';
+import {buildRenderRequest,prepareExportSnapshot} from './export-snapshot.mjs';
 import {formatEta} from './eta.mjs';
 import {DEFAULT_LAYOUT_PREFS,LAYOUT_PREFS_VERSION,LAYOUT_STORAGE_KEY,PANEL_BOUNDS,parseLayoutPrefs,readStoredLayoutPrefs,writeStoredLayoutPrefs,type LayoutPrefs} from './layout-prefs.mjs';
 
@@ -52,6 +53,15 @@ type LocalMedia={file:File;src:string;seconds:number;version:string};
 const storeMedia=(media:LocalMedia):StoredMedia=>({name:media.file.name,seconds:media.seconds,blob:media.file,version:media.version});
 const restoreMedia=(entry:StoredMedia):LocalMedia=>({file:new File([entry.blob],entry.name,{type:entry.blob.type}),src:URL.createObjectURL(entry.blob),seconds:entry.seconds,version:entry.version ?? createClipId()});
 type Sources=Record<string,LocalMedia>;
+/**
+ * Task 6A.3-B.2: the B.1 snapshot binding shape (`export-snapshot.d.mts`). The original
+ * `File` is passed through by reference — never deep-copied — so the captured bytes stay
+ * stable through the async upload even if the binding is replaced mid-render.
+ */
+type ExportBoundFile=Readonly<{name:string;blob:Blob;version:string}>;
+const exportBoundFile=(media:LocalMedia):ExportBoundFile=>({name:media.file.name,blob:media.file,version:media.version});
+const exportBoundSources=(record:Sources):Record<string,ExportBoundFile>=>
+  Object.fromEntries(Object.entries(record).map(([id,media])=>[id,exportBoundFile(media)]));
 /** The settled V2 session record handed to the app by `v2-bootstrap.mjs`. */
 type V2Snapshot=NonNullable<Awaited<ReturnType<typeof loadSessionV2>>>;
 /** Normalized `migration-state` diagnostics (IndexedDB payloads are untyped). */
@@ -129,16 +139,23 @@ const EMPTY_SECTIONS:SongSection[]=[];
  * Task 6A.2: the ordinary runtime is V2. The V1 file-import/export and V1 effect-editor
  * paths are kept only as compatibility/rollback reference and stay unreachable: 6A.3-A
  * introduced project-file I/O on the canonical V2 document through `V2_PROJECT_FILE_IO_ENABLED`
- * below, and MP4 export plus render-job restoration stay behind this flag until 6A.3-B.
+ * below, and 6A.3-B.2 introduced native MP4 export through `V2_MP4_EXPORT_ENABLED` below.
+ * Render-job restoration stays disabled until B.3.
  */
 const V1_LEGACY_UI_ENABLED: boolean = false;
 /**
  * Task 6A.3-A: the canonical V2 project-file capability. This is deliberately narrower
  * than `V1_LEGACY_UI_ENABLED` — it turns on Import/Export of a version-2 project JSON
- * file only. MP4 export, the export dialog and render-job restoration stay gated by
- * `V1_LEGACY_UI_ENABLED` until Task 6A.3-B.
+ * file only. MP4 export lives behind its own `V2_MP4_EXPORT_ENABLED` flag below.
  */
 const V2_PROJECT_FILE_IO_ENABLED: boolean = true;
+/**
+ * Task 6A.3-B.2: native V2 MP4 export. The dialog submits one immutable B.1 snapshot
+ * (`export-snapshot.mjs`) of the committed document and its bindings to the existing
+ * render API — no second renderer, dialog architecture or output option. Render-job
+ * restoration after reload stays disabled until B.3 and is not gated by this flag.
+ */
+const V2_MP4_EXPORT_ENABLED: boolean = true;
 type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null};
 type RenderJobResponse={id:string;status:string;phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null;error?:string};
 const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
@@ -232,6 +249,9 @@ export default function Studio() {
   const cancelRenderButton=useRef<HTMLButtonElement>(null);
   const activeJobId=useRef<string|null>(null);
   const uploadAbort=useRef<AbortController|null>(null);
+  // Task 6A.3-B.2: synchronous re-entry guard. Repeated clicks in the same tick
+  // are checked before any await, so a second submission can never be admitted.
+  const exportBusy=useRef(false);
   const sessionDb=useRef<IDBDatabase|null>(null);
   const [sessionReady,setSessionReady]=useState(false);
   const restoredView=useRef<View|null>(null);
@@ -858,6 +878,17 @@ export default function Studio() {
 
   const exportUnavailable=missingMedia||(videoMode?!videoTrack.length:(!visibleCues.length&&!audio&&!video));
   const canExport=!exportUnavailable;
+  // Task 6A.3-B.2 (§5): the dialog exposes export readiness and actionable
+  // missing-media errors even while submission is blocked. Dormant legacy
+  // background media never blocks a video-track export (missingLegacyVideo is
+  // false in video mode), matching the B.1 readiness contract.
+  const exportReadiness=missingMedia
+    ? `Thiếu media: ${[
+        missingAudio?`nhạc "${expectedMedia.audio}"`:null,
+        missingLegacyVideo?`video nền "${expectedMedia.video}"`:null,
+        ...[...missingSources].map(id=>`video "${(videoTrack ?? []).find(clip=>clip.mediaId===id)?.name ?? id}"`),
+      ].filter(Boolean).join(', ')}. Hãy gắn lại tệp từ máy rồi thử xuất lại.`
+    : exportUnavailable?'Project không có nội dung để xuất.':'';
   function saveProject() {
     if(!V1_LEGACY_UI_ENABLED)return;
     setError('');setNotice('');
@@ -1058,11 +1089,69 @@ export default function Studio() {
     finally {activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
   }
 
-  const downloadJobFile=useEffectEvent(async (id:string)=>{
+  // Task 6A.3-B.2: native V2 export. The request is derived from one immutable B.1
+  // snapshot of the committed document and its bindings, captured synchronously at
+  // the confirmed export boundary; later editor mutations or media swaps cannot
+  // retarget the captured bytes. Job ownership stays with this flow: later
+  // edits/imports/resets never touch activeJobId or re-issue the watch, and the
+  // finally block clears ownership before a new flow can start.
+  async function exportClipV2() {
+    if(!V2_MP4_EXPORT_ENABLED||!canonicalProject)return;
+    if(exportBusy.current)return;
+    if(busy||uploadAbort.current||rangeError||!canExport)return;
+    setError('');setExportError('');setNotice('');
+    const upload=new AbortController();
+    exportBusy.current=true;
+    uploadAbort.current=upload;
+    setBusy(true);
+    setRenderJob({phase:'upload',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
+    try {
+      // Full duration explicitly (null deletes renderRange); never undefined, which
+      // would inherit the committed selection instead of the dialog's choice.
+      const exportRange=renderMode==='range'&&renderRange?renderRange:null;
+      const snapshot=prepareExportSnapshot({
+        project:canonicalProject,
+        sessionContent,
+        projectGeneration:projectGeneration.current,
+        pendingFileReads:pendingFileReads.current,
+        bindings:{
+          project:canonicalProject,
+          sessionContent,
+          committedGeneration:committedGeneration.current,
+          expectedMedia,
+          audio:audio?exportBoundFile(audio):null,
+          video:video?exportBoundFile(video):null,
+          sources:exportBoundSources(sources),
+        },
+        exportRange,
+        gpu:gpuExport,
+      });
+      const started=await fetch('/api/render',{method:'POST',body:buildRenderRequest(snapshot),signal:upload.signal});
+      if(!started.ok){const body=await started.json().catch(()=>({}));throw Error(body.error || `Không gửi được project (HTTP ${started.status}).`);}
+      const {jobId}=await started.json();
+      activeJobId.current=jobId;
+      // The id is the only handle to a render that outlives this page. Restoration
+      // stays disabled until B.3, so a reload never picks this id back up.
+      rememberJobIdV2(jobId);
+      setExportOpen(false);
+      const finished=await watchRenderJob(jobId);
+      if(finished.status==='cancelled'){setNotice('Đã huỷ render.');return;}
+      if(finished.status!=='done')throw Error(finished.error || 'Không xuất được video.');
+      await downloadJobFile(jobId,exportRange?'remain-studio-segment.mp4':'remain-studio.mp4');
+      setNotice('Đã xuất MP4.');
+    } catch(e){
+      if(upload.signal.aborted)setExportError('Đã huỷ trước khi render bắt đầu.');
+      else if(activeJobId.current)setError(errText(e));
+      else setExportError(errText(e));
+    }
+    finally {exportBusy.current=false;activeJobId.current=null;forgetJobIdV2();uploadAbort.current=null;setRenderJob(null);setBusy(false);}
+  }
+
+  const downloadJobFile=useEffectEvent(async (id:string,name?:string)=>{
     const file=await fetch(`/api/render/jobs/${id}/file`,{cache:'no-store'});
     if(!file.ok)throw Error('Không tải được video đã render.');
     const url=URL.createObjectURL(await file.blob());
-    const a=document.createElement('a');a.href=url;a.download=renderRange?'remain-studio-segment.mp4':'remain-studio.mp4';a.click();
+    const a=document.createElement('a');a.href=url;a.download=name??(renderRange?'remain-studio-segment.mp4':'remain-studio.mp4');a.click();
     window.setTimeout(()=>URL.revokeObjectURL(url),60000);
   });
   // A render that was still running when the page went away is running on the
@@ -1406,9 +1495,9 @@ export default function Studio() {
       setBootstrapState(BOOTSTRAP_READY);
       setSessionReady(true);
       setSessionSavedAt(outcome.snapshot?.record.savedAt ?? null);
-      // MP4 render job restoration stays unavailable until Task 6A.3, matching
-      // exportClip's capability gate: a persisted job id must never touch the
-      // render API on boot while export is disabled.
+      // MP4 render job restoration stays disabled until Task 6A.3-B.3: the export
+      // capability is live (6A.3-B.2) behind its own flag, but a persisted job id
+      // must never reach the render API on boot until restoration is accepted.
       const jobId=readJobIdV2();
       if(V1_LEGACY_UI_ENABLED && jobId && !isCancelled())void resumeRenderJob(jobId);
     } catch(error){
@@ -1779,13 +1868,13 @@ export default function Studio() {
     <header className="topbar" inert={editorInert}>
       <div className="identity"><span className="mark" aria-hidden="true">R</span><div><h1>Remain Studio</h1><span>VIDEO CHỮ CHUYỂN ĐỘNG</span></div></div>
       <div className="toolbar min-w-0 flex-wrap justify-end"><Button type="button" variant="outline" disabled={busy||bootstrapState!==BOOTSTRAP_READY} onClick={()=>restartSession('video')}>Project video mới</Button><label>Khung hình<select value={wide?'wide':'tall'} onChange={e=>setWide(e.target.value==='wide')}><option value="tall">9:16 · Dọc</option><option value="wide">16:9 · Ngang</option></select></label>
-      {!V1_LEGACY_UI_ENABLED?<span className="hint">Chưa hỗ trợ xuất MP4; tính năng này sẽ có ở Task 6A.3-B.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
+      {!V2_MP4_EXPORT_ENABLED?<span className="hint">Chưa hỗ trợ xuất MP4.</span>:<Dialog open={exportOpen} onOpenChange={open=>{
         if (busy) return;
         setExportError('');
         setExportOpen(open);
       }}>
         <DialogTrigger asChild>
-          <Button type="button" className="w-36 px-3 font-semibold min-[781px]:px-4" disabled={busy || !canExport}>
+          <Button type="button" className="w-36 px-3 font-semibold min-[781px]:px-4" disabled={busy}>
             {busy?'Đang render…':'Xuất MP4'}
           </Button>
         </DialogTrigger>
@@ -1802,7 +1891,7 @@ export default function Studio() {
             <DialogTitle className="text-lg font-semibold">Thiết lập xuất video</DialogTitle>
             <DialogDescription className="mt-1 text-sm text-muted-foreground">MP4 / H.264</DialogDescription>
           </div>
-          <form className="grid min-w-0 gap-4" noValidate onSubmit={event=>{event.preventDefault();void exportClip();}}>
+          <form className="grid min-w-0 gap-4" noValidate onSubmit={event=>{event.preventDefault();void exportClipV2();}}>
             <fieldset disabled={busy} className="m-0 grid min-w-0 gap-3 border-0 p-0">
               <label className="grid gap-1 text-sm">Phạm vi xuất
                 <NativeSelect value={renderMode} onChange={e=>setRenderMode(e.target.value==='range'?'range':'all')}>
@@ -1834,6 +1923,14 @@ export default function Studio() {
               <label htmlFor="render-duration">Thời lượng xuất</label>
               <output id="render-duration" className="font-mono text-primary">{rangeError?'—':seconds((renderRange?renderRange.endFrame-renderRange.startFrame:length)/FPS)}</output>
             </div>
+            {/* Task 6A.3-B.2 (§5): export readiness, actionable missing-media errors and
+                the current export status live inside the dialog, so the trigger stays
+                reachable even when media is missing. */}
+            {busy
+              ? <p className="text-sm text-muted-foreground" role="status">{renderJob?renderStatus(renderJob):'Đang gửi project tới Studio…'}</p>
+              : exportReadiness
+                ? <p className="text-sm text-destructive" role="status">{exportReadiness}</p>
+                : !rangeError && <p className="text-sm text-muted-foreground" role="status">Sẵn sàng xuất MP4.</p>}
             {rangeError && <p className="text-sm text-destructive" role="status">{rangeError}</p>}
             {exportError && <p className="text-sm text-destructive" role="alert">{exportError}</p>}
             <div className="flex flex-wrap justify-end gap-2">

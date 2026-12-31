@@ -244,10 +244,18 @@ const idle = (p,label) => p.waitForTimeout(1100).then(() => snapshot(p,label));
 async function open(p,origin) {
   await p.goto(origin);
   await waitBootstrap(p,'ready');
-  // The MP4 capability boundary holds for the whole suite: export stays off, and no
-  // render dialog can be opened, while project-file I/O is live.
-  await p.locator('.topbar').getByText('Chưa hỗ trợ xuất MP4; tính năng này sẽ có ở Task 6A.3-B.',{exact:true}).waitFor();
-  assert.equal(await p.locator('[role="dialog"]').count(),0);
+  // 6A.3-B.2: the MP4 capability is live in these suites' runtime too — the topbar
+  // carries exactly one export trigger and one click opens the render dialog.
+  // These suites never submit a render, so the dialog is closed again right away
+  // with Escape; the project-file I/O flows below stay untouched.
+  const trigger=p.locator('.topbar').getByRole('button',{name:'Xuất MP4',exact:true});
+  await trigger.waitFor();
+  assert.equal(await trigger.count(),1);
+  assert.equal(await p.locator('[role="dialog"]').count(),0,'No dialog in the closed state');
+  await trigger.click();
+  await p.getByRole('dialog',{name:'Thiết lập xuất video'}).waitFor();
+  await p.keyboard.press('Escape');
+  await p.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
 }
 
 async function seeded(p,origin,doc,{blobs={},clips={}}={}) {
@@ -795,9 +803,10 @@ const SCENARIOS = {
   },
 
   // §3 a render job id can never belong to a replaced document. The stale id is planted BEFORE
-  // the first bootstrap and must stay inert across a reload: with export disabled the boot gate
-  // (V1_LEGACY_UI_ENABLED=false) must never let it touch the render API, and the import must
-  // clear it. Zero render requests, no export dialog, no progress UI at every checkpoint.
+  // the first bootstrap and must stay inert across a reload: MP4 export is live (6A.3-B.2) but
+  // render-job restoration stays disabled until B.3, so the boot gate must never let it touch
+  // the render API, and the import must clear it. Zero render requests, no export dialog, no
+  // progress UI at every checkpoint.
   async 'stale-render-job-inert'(p,origin) {
     const renders = [];
     p.on('request',request => {if (request.url().includes('/api/render')) renders.push(request.url());});

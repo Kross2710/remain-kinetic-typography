@@ -43,8 +43,10 @@ try {
   await page.evaluate(key => sessionStorage.setItem(key, 'stale-b1'), key);
   await page.goto(origin);
   await waitBootstrap(page, 'ready');
-  await page.locator('.topbar').getByText('Chưa hỗ trợ xuất MP4;', {exact:false}).waitFor();
-  assert.equal(await page.getByRole('button',{name:/Xuất MP4/i}).count(), 0);
+  // 6A.3-B.2: the MP4 capability is live — the deferral hint is replaced by the
+  // real export trigger. The stale-job-id tripwire below must stay inert.
+  await page.locator('.topbar').getByRole('button',{name:'Xuất MP4',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:/Xuất MP4/i}).count(), 1);
   const library = page.locator('.library');
   await library.getByRole('tab',{name:'Project',exact:true}).click();
   const download = page.waitForEvent('download');

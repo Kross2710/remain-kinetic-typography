@@ -17,7 +17,8 @@
 // assertion is a bounded scalar — durationInFrames, writeId, renderRange frames, slider max,
 // attachment versions, blob hashes — never a large Playwright object or canonical document.
 //
-// MP4 export and render-job restoration stay disabled for the whole suite.
+// Native MP4 export is live since 6A.3-B.2, but this suite never exports (it tracks
+// zero /api/render requests throughout); render-job restoration stays disabled until B.3.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';

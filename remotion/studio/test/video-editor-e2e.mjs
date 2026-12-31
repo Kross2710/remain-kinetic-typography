@@ -95,16 +95,39 @@ try {
   assert.ok(amplitude(440,52000,78000)>.04&&amplitude(660,52000,78000)<.01,'Muted clip must not replace music');
   const missing=await browser.newPage();
   await missing.goto(page.url());
+  // The V2 bootstrap holds a storage-operation guard that silently drops a
+  // project-file import issued while it is still in flight (a load-time race,
+  // not export behavior). Wait for the ready signal — the topbar CTA becomes
+  // enabled exactly at BOOTSTRAP_READY — before importing.
+  await missing.getByRole('button',{name:'Project video mới'}).waitFor();
+  await missing.waitForFunction(()=>{
+    const btn=[...document.querySelectorAll('.topbar button')].find(x=>x.textContent==='Project video mới');
+    return btn&&!btn.disabled;
+  });
   await missing.locator('#project-file').setInputFiles(jsonPath);
   await missing.waitForFunction(()=>document.querySelector('#timeline')?.max==='84');
-  assert.equal(await missing.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true);
+  // 6A.3-B.2: with no source blobs the project is not exportable, but the trigger
+  // stays live: the dialog reports the actionable missing-media error and blocks submit.
+  const missingTrigger=missing.locator('.topbar').getByRole('button',{name:'Xuất MP4',exact:true});
+  assert.equal(await missingTrigger.isEnabled(),true);
+  await missingTrigger.click();
+  const missingDialog=missing.getByRole('dialog',{name:'Thiết lập xuất video'});
+  await missingDialog.getByText(/Thiếu media/).waitFor();
+  assert.equal(await missingDialog.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true);
+  await missing.keyboard.press('Escape');
+  await missing.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
   await missing.locator('#audio-file').setInputFiles(audio);
   for(const clip of [json.videoTrack[0],json.videoTrack[1],json.videoTrack[3]]) {
     await missing.getByRole('combobox',{name:'Clip video',exact:true}).selectOption(clip.id);
     await missing.locator(`[data-video-media-id="${clip.mediaId}"]`).setInputFiles(fixtures.find(file=>file.endsWith('/'+clip.name)));
     await missing.locator(`[data-video-media-id="${clip.mediaId}"]`).waitFor({state:'detached'});
   }
-  assert.equal(await missing.getByRole('button',{name:'Xuất MP4',exact:true}).isEnabled(),true);
+  // Relink complete: the dialog now reports readiness and its submit is live again.
+  await missingTrigger.click();
+  await missingDialog.getByText('Sẵn sàng xuất MP4.').waitFor();
+  assert.equal(await missingDialog.getByRole('button',{name:'Xuất MP4',exact:true}).isEnabled(),true);
+  await missing.keyboard.press('Escape');
+  await missing.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
   assert.deepEqual(errors,[]);
   if(process.env.STUDIO_ACCEPTANCE_DIR)await copyFile(mp4,join(process.env.STUDIO_ACCEPTANCE_DIR,'remain-m1-three-clips.mp4'));
   console.log('Verified three sources, ripple trim/split/reorder/delete/undo, local reload/relink and an 85-frame lyrics-free H.264/AAC export with exact cuts and mixed audio.');

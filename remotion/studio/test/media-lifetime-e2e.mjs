@@ -55,9 +55,12 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  // R4: match accessible names as substrings so the V2 export placeholder
-  // ("Chưa hỗ trợ xuất MP4…") counts as an 'Xuất MP4' occurrence; this lets
-  // the count()-0 assertions detect accidental re-enablement.
+  // R4: match accessible names as substrings so any 'Xuất MP4…' control counts; the
+  // live topbar trigger (6A.3-B.2) is the expected single occurrence per page, and
+  // the render-request tripwire below detects any accidental export activity.
+  const renders=[];
+  const trackRenders=target=>target.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/render'))renders.push(request.url());});
+  trackRenders(page);
   const button=(name,target=page)=>target.getByRole('button',{name:new RegExp(name)});
   const importClip=(file,target=page)=>target.locator('#video-clips-file').setInputFiles(file);
   const playable=async (target=page)=>{
@@ -102,14 +105,15 @@ try {
   assert.deepEqual(await page.evaluate(url=>window.revokedVideos.filter(entry=>entry.url===url),redUrl),[{url:redUrl,inUse:false}]);
   await page.reload();
   const restoredBlue=await playable();
-  // R4: MP4 export is gated off in the V2 runtime (V1_LEGACY_UI_ENABLED=false,
-  // 6A.3-B); assert the trigger stays absent instead of enabled.
-  assert.equal(await button('Xuất MP4').count(),0);assert.equal(await page.locator('[data-video-media-id]').count(),0);
+  // R4: MP4 export is live in the V2 runtime (6A.3-B.2): the trigger is present
+  // exactly once per page, inert until used — this suite never renders.
+  assert.equal(await button('Xuất MP4').count(),1);assert.equal(renders.length,0);assert.equal(await page.locator('[data-video-media-id]').count(),0);
 
   // The origin has one durable project, but a second tab replacing it must
   // neither break this tab's player nor let a stale, unedited tab erase it on hide.
   const second=await context.newPage();
   second.on('pageerror',error=>errors.push(error.message));
+  trackRenders(second);
   await second.goto(page.url());
   const secondBlue=await playable(second);
   second.once('dialog',dialog=>dialog.accept());
@@ -134,19 +138,19 @@ try {
   await importClip(blue,second);
   await second.locator('.inspector-tabs').getByRole('tab',{name:'Project',exact:true}).click();
   await second.getByText(/Không lưu được media/).waitFor();
-  // R4: export trigger stays absent (gated off, 6A.3-B); no relink input yet
-  // because the rejected blob is still attached to the live clip.
-  assert.equal(await button('Xuất MP4',second).count(),0);assert.equal(await second.locator('[data-video-media-id]').count(),0);
+  // R4: the export trigger is present and inert (no render request yet); no
+  // relink input yet because the rejected blob is still attached to the live clip.
+  assert.equal(await button('Xuất MP4',second).count(),1);assert.equal(renders.length,0);assert.equal(await second.locator('[data-video-media-id]').count(),0);
   await saved(['red.mp4'],second);
   await second.reload();
   await second.locator('.video-edit-clip-select').filter({hasText:'blue.mp4'}).click();
   // R4: after reload the saved clip is marked missing, so the relink control
-  // appears (exactly one); the export trigger remains absent.
-  assert.equal(await button('Xuất MP4',second).count(),0);assert.equal(await second.locator('[data-video-media-id]').count(),1);
+  // appears (exactly one); the export trigger stays present and inert.
+  assert.equal(await button('Xuất MP4',second).count(),1);assert.equal(renders.length,0);assert.equal(await second.locator('[data-video-media-id]').count(),1);
   await second.locator('[data-video-media-id]').setInputFiles(blue);
   await second.locator('[data-video-media-id]').waitFor({state:'detached'});
   await saved(['blue.mp4','red.mp4'],second);
-  assert.equal(await button('Xuất MP4',second).count(),0);assert.equal(await second.locator('[data-video-media-id]').count(),0);
+  assert.equal(await button('Xuất MP4',second).count(),1);assert.equal(renders.length,0);assert.equal(await second.locator('[data-video-media-id]').count(),0);
 
   assert.deepEqual(errors,[]);
   console.log('Verified playable Undo/Redo, orphan blob removal, safe URL revocation, reload, same-origin tab isolation, and quota/relink.');

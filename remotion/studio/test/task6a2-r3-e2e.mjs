@@ -351,8 +351,9 @@ const cases = {
     assert.ok(superseded(saved).includes('audio'),'relinked audio lost F5b supersede provenance');
     assert.ok(superseded(saved).includes('video'),'null removal marker lost F5b supersede provenance');
   },
-  // S10: a stale persisted job id must not touch the render API while MP4
-  // export stays unavailable until Task 6A.3.
+  // S10: a stale persisted job id must not touch the render API — MP4 export is
+  // live (6A.3-B.2) but render-job restoration stays disabled until B.3, so the
+  // stored id remains inert across boot.
   async 'S10-stale-job'({p,context,origin}) {
     await context.addInitScript(()=>sessionStorage.setItem('remain-studio-v2-job-id','stale-r3-job'));
     const renderRequests=[]; const downloads=[];

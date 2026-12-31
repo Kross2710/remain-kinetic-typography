@@ -78,16 +78,16 @@ scenario('fresh profile initializes V2 and leaves V1 untouched', async ({page, o
   assert.equal(state.v1.absent, true, 'the ordinary runtime must never create the legacy V1 database');
   assert.equal(state.v2.absent, false);
   assert.equal(state.v2.migration?.status, 'no-legacy-session');
-  // Task 6A.3-A: canonical V2 project-file import/export is live; MP4 export stays deferred to 6A.3-B.
+  // Task 6A.3-B.2: canonical V2 project-file import/export and native MP4 export are live.
   assert.equal(await page.locator('#project-file').count(), 1);
   // The library keeps its default 'media' category, so the dock's own project control is not mounted here.
   assert.equal(await page.locator('.library').getAttribute('data-library-category'), 'media');
   assert.equal(await page.locator('#lib-project-file').count(), 0);
   // Role-based assertions (IA-06 restoration): accessible names, never DOM-text counts. The
   // Inspector keeps tab panels mounted but un-laid-out until the tab is activated, so the
-  // save control is discovered by role only after activation; the topbar MP4 hint is a span,
-  // so the MP4 guard stays a plain role query.
-  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 0);
+  // save control is discovered by role only after activation; the topbar export trigger is a
+  // real button, so its guard is a plain role query too.
+  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 1);
   await page.locator('aside.inspector').getByRole('tab', {name: 'Project'}).click();
   assert.equal(await page.locator('aside.inspector').getByRole('button', {name: 'Xuất MP4'}).count(), 0);
   assert.equal(await page.locator('aside.inspector').getByRole('button', {name: 'Lưu project'}).count(), 1);
@@ -106,10 +106,10 @@ scenario('fresh profile initializes V2 and leaves V1 untouched', async ({page, o
     b.setAttribute('aria-label', 'Xuất MP4');
     document.body.appendChild(b);
   });
-  assert.equal(await page.locator('button', {hasText: 'Xuất MP4'}).count(), 0,
-    'DOM-text counting cannot see aria-label-only controls');
-  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 1,
-    'role queries can');
+  assert.equal(await page.locator('button', {hasText: 'Xuất MP4'}).count(), 1,
+    'DOM-text counting sees only the real topbar trigger — never the aria-label-only control');
+  assert.equal(await page.getByRole('button', {name: 'Xuất MP4'}).count(), 2,
+    'role queries can see both');
   await page.evaluate(() => document.getElementById('ia06-sensitivity-control')?.remove());
 
   // Persistence is enabled only after the bootstrap settled: the first real edit writes.

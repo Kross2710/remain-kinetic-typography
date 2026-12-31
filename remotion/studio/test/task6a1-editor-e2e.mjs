@@ -36,9 +36,11 @@ try {
   await page.goto(baseUrl);
   await page.locator('[data-composable-line]').first().waitFor({timeout:8000});
   await assertStores(page);
-  // Task 6A.3-A: canonical V2 project-file import/export is live; MP4 export stays deferred to 6A.3-B.
+  // Task 6A.3-B.2: canonical V2 project-file import/export and native MP4 export are
+  // both live; the 6A.3-A deferral hint is gone.
   assert.equal(await page.locator('#project-file').count(),1);
-  assert.ok(await page.getByText('Chưa hỗ trợ xuất MP4; tính năng này sẽ có ở Task 6A.3-B.').isVisible());
+  await page.locator('.topbar').getByRole('button',{name:'Xuất MP4',exact:true}).waitFor();
+  assert.equal(await page.getByText('Chưa hỗ trợ xuất MP4').count(),0);
   const aspect=page.locator('.topbar select');
   await aspect.selectOption('wide');
   await page.locator('.stage.wide').waitFor();

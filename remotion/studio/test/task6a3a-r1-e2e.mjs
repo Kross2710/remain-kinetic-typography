@@ -17,7 +17,8 @@
 // even that does not fit, the export fails honestly with no download and no state
 // mutation.
 //
-// MP4 export and render-job restoration stay disabled for the whole suite.
+// Native MP4 export is live since 6A.3-B.2, but this suite never exports (it tracks
+// zero /api/render requests throughout); render-job restoration stays disabled until B.3.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -216,10 +217,18 @@ const idle = (p,label) => p.waitForTimeout(1100).then(() => snapshot(p,label));
 async function open(p,origin) {
   await p.goto(origin);
   await waitBootstrap(p,'ready');
-  // The MP4 capability boundary holds for the whole suite: export stays off, and no
-  // render dialog can be opened, while project-file I/O is live.
-  await p.locator('.topbar').getByText('Chưa hỗ trợ xuất MP4; tính năng này sẽ có ở Task 6A.3-B.',{exact:true}).waitFor();
-  assert.equal(await p.locator('[role="dialog"]').count(),0);
+  // 6A.3-B.2: the MP4 capability is live in these suites' runtime too — the topbar
+  // carries exactly one export trigger and one click opens the render dialog.
+  // These suites never submit a render, so the dialog is closed again right away
+  // with Escape; the project-file I/O flows below stay untouched.
+  const trigger=p.locator('.topbar').getByRole('button',{name:'Xuất MP4',exact:true});
+  await trigger.waitFor();
+  assert.equal(await trigger.count(),1);
+  assert.equal(await p.locator('[role="dialog"]').count(),0,'No dialog in the closed state');
+  await trigger.click();
+  await p.getByRole('dialog',{name:'Thiết lập xuất video'}).waitFor();
+  await p.keyboard.press('Escape');
+  await p.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
 }
 
 async function seeded(p,origin,doc,opts) {
