@@ -274,3 +274,40 @@ and disabled-restoration guarantees remain preserved.
 - **Stop conditions honored:** local commits only; no push, merge, deployment,
   PR, production change, B.3 implementation, Inspector/timeline redesign, or
   independent acceptance was performed.
+
+## Review reconciliation (R1)
+
+Independent review of `9c76406fa321abe463662dcdc5cc690576ac35d9` returned
+`REQUEST_CHANGES_TASK_6A3B2` ([independent report](/home/kross/6a3b2-independent-acceptance/studio-v2-task-6a3b2-independent-acceptance.md))
+with four blocking findings (`F1`–`F4`), all remediated in
+[studio-v2-task-6a3b2-r1-report.md](./studio-v2-task-6a3b2-r1-report.md)
+(implementation `b1bf4e053a7286b10f5c61553373f33f51f423be`, evidence under
+`/home/kross/6a3b2-r1-evidence/`). The original sections above are preserved as
+historical chronology; corrections below supersede inaccurate statements above:
+
+- **F1 (`watchRenderJob` / `cancelRender`):** Prior claims that stale poll or
+  cancel responses could not overwrite active job UI state are superseded by R1's
+  `watchingJobId`, `stopped`, `pollSeq`/`appliedSeq`, and terminal `setError('')`
+  guards (`P1`/`P1b` now GREEN).
+- **F2 (probe settlement before React commit):** Prior claim that coherence
+  rejected settlement before React commit was inaccurate because `chooseMedia`,
+  `chooseClips`, and `chooseLrc` decremented `pendingFileReads` in `finally`
+  without bumping a commit-checked token. R1 introduces dedicated
+  `exportCaptureGeneration` / `committedExportGeneration` refs (`P3A-EXACT` now
+  rejects with 0 POSTs). See [INTEGRATION_ARCHITECTURE_ADDENDUM.md](/home/kross/6a3b2-r1-evidence/INTEGRATION_ARCHITECTURE_ADDENDUM.md).
+- **F3 (export dialog duration & range bounds):** Export dialog `#render-duration`,
+  `<Input max>`, `endInput`, and `rangeFromSeconds` now follow canonical `v2`
+  duration (and `videoTrackFrames` when non-empty) instead of playback `length`
+  (`P2a`/`P2b` now GREEN).
+- **F4 (coverage & minor description corrections):** `task6a3b2-export-app-e2e.mjs`
+  now genuinely exercises `#project-file` (`case-01`), post-settlement pre-commit
+  rejection (`case-02-03` Part B), a real seeded dormant `video` Blob (`case-08`),
+  both canonical/media duration mismatches (`case-05`, `case-11`), and
+  pre-admission cancel + stale poll + late cancel `404` (`case-15`). Also
+  corrected from the historical report/matrix: `task6a2-session-app-e2e.mjs`
+  IA-06 kept `aria-label="Xuất MP4"` and updated expected counts from `0`/`1` to
+  `1`/`2` (not re-pointed to an absent role), and `case-04` tests *pre-capture*
+  same-name replacement (while `case-07` tests *post-capture* replacement).
+  Historical `INTEGRATION_ARCHITECTURE.md` §3 wrote `currentSources` where
+  `exportClipV2` passes `exportBoundSources(sources)`. See
+  [REQUIREMENT_TEST_MATRIX.md](/home/kross/6a3b2-r1-evidence/REQUIREMENT_TEST_MATRIX.md).
