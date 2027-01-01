@@ -357,25 +357,47 @@ const cases = {
     await waitFooter(p,'Đã tải video của render đang chạy trước khi nạp lại trang.');
     assert.equal(await p.locator('footer .render-progress').count(),0,'a stale poll must not resurrect the progress strip');
     assert.equal(await cancelButton(p).count(),0);
-    // (b) a fresh export whose cancel 404 lands after the job completed.
-    stub.pendingScript = [runningState(1),doneState()];
-    await trigger(p).click();
-    await dialog(p).waitFor();
-    const second = p.waitForEvent('download',{timeout:20000});
-    await dialog(p).getByRole('button',{name:'Xuất MP4',exact:true}).click();
-    await waitStatusText(p,text => text.includes('Đang render khung hình'));
+    // (b) a restored job whose stale 90% poll and late 404 cancel are released while a
+    // subsequent fresh export is actively running — neither may corrupt its live state.
+    stub.jobStates.set('job-b3-10b',[runningState(2),runningState(2),doneState()]);
+    let releaseStalePoll;
+    const stalePollGate = new Promise(resolve => { releaseStalePoll = resolve; });
+    stub.pollGates.set('job-b3-10b#0',{gate:stalePollGate,body:runningState(9)});
     let releaseCancel;
     const cancelGate = new Promise(resolve => { releaseCancel = resolve; });
-    stub.cancelGates.set('job-1',{gate:cancelGate,status:404,body:{error:'That render job no longer exists.'}});
-    await cancelButton(p).click();
-    await waitFooter(p,'Đã xuất MP4.');
-    await second;
+    stub.cancelGates.set('job-b3-10b',{gate:cancelGate,status:404,body:{error:'That render job no longer exists.'}});
+    await setJobKey(p,'job-b3-10b');
+    await p.reload();
+    await waitBootstrap(p,'ready');
+    // poll #0 held in flight; the next poll returns 20% (states[1]).
+    await waitStatusText(p,text => text.includes('20%'));
+    await cancelButton(p).click(); // cancel POST held behind cancelGate
+    const restoredDownload = p.waitForEvent('download',{timeout:20000});
+    await waitFooter(p,'Đã tải video của render đang chạy trước khi nạp lại trang.');
+    await restoredDownload;
+    // Fresh export while the restored job's stale responses are still in flight.
+    stub.pendingScript = [runningState(3)];
+    let releaseFreshDone;
+    const freshDoneGate = new Promise(resolve => { releaseFreshDone = resolve; });
+    stub.pollGates.set('job-1#1',{gate:freshDoneGate,body:doneState()});
+    await trigger(p).click();
+    await dialog(p).waitFor();
+    const freshDownload = p.waitForEvent('download',{timeout:20000});
+    await dialog(p).getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    await waitStatusText(p,text => text.includes('30%') && text.includes('3/10 khung'));
+    const liveBefore = await p.locator('footer .render-progress [role="status"]').textContent();
+    // Release BOTH stale gates while job-1 is actively running.
+    releaseStalePoll();
     releaseCancel();
-    await p.waitForTimeout(1500);
+    await p.waitForTimeout(1000);
+    const liveAfter = await p.locator('footer .render-progress [role="status"]').textContent();
+    assert.equal(liveAfter,liveBefore,'a stale restored poll and late 404 cancel must not corrupt the fresh export live state');
+    assert.equal(await p.locator('footer [role="alert"]').count(),0,'a stale restored 404 cancel must not surface an error');
+    releaseFreshDone();
     await waitFooter(p,'Đã xuất MP4.');
-    assert.equal(await p.locator('footer [role="alert"]').count(),0,'a late cancel 404 must not surface an error');
+    await freshDownload;
     assert.equal(await jobKey(p),null);
-    assert.deepEqual(stub.fileRequests,['job-b3-10','job-1']);
+    assert.deepEqual(stub.fileRequests,['job-b3-10','job-b3-10b','job-1']);
   },
 
   // §11-11: while a restored job is active, a duplicate export cannot be admitted.

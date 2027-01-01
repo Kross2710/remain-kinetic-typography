@@ -190,6 +190,7 @@ try {
 
   // §10-3: an actual page reload while the server render is still running.
   const reloadMark = sinks.marks.length;
+  const reloadPollMark = sinks.polls.length;
   await p.reload();
   await waitBootstrap(p,'ready');
 
@@ -205,7 +206,9 @@ try {
   const restoredStatus = await statusText(p);
   assert.ok(restoredStatus && restoredStatus.includes('%'),`restored progress expected: ${restoredStatus}`);
   assert.equal(await cancelButton(p).isVisible(),true,'the restored job must offer cancel');
-  assert.ok(sinks.polls.slice(reloadMark).every(poll => poll.jobId === jobId),
+  const postReloadPolls = sinks.polls.slice(reloadPollMark);
+  assert.ok(postReloadPolls.length > 0,'at least one post-reload poll must be observed');
+  assert.ok(postReloadPolls.every(poll => poll.jobId === jobId),
     'every post-reload poll must target the admitted job id');
   console.log(`  reattached; restored status: ${restoredStatus}`);
 
@@ -255,7 +258,7 @@ try {
     mp4Bytes:mp4Bytes.length,mp4Sha256:sha(mp4Bytes),
     expected:EXPECTED,audioCodec,secondClaimStatus:secondClaim,
     preReloadStatus,restoredStatus,pixels,
-    postReloadPolls:sinks.polls.slice(reloadMark).length,
+    postReloadPolls:sinks.polls.slice(reloadPollMark).length,
     files:sinks.files,pageerrors,
     finishedAt:new Date().toISOString(),
   },null,2)+'\n');

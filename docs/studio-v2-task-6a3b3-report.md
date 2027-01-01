@@ -122,3 +122,37 @@ Archive: `/home/kross/6a3b3-evidence/` (`EVIDENCE.sha256`, `tested.sha256`,
 merge, PR, deployment, 6A.3-C/6B/Phase 7 work, or independent acceptance
 claimed. Prior evidence directories and `/home/kross/r1-evidence/refs`
 untouched.
+
+## Post-review nonblocking polish
+
+Independent acceptance `APPROVE_TASK_6A3B3` (§6) recorded four minor
+nonblocking observations; all four are now reconciled with zero runtime/
+production code changes:
+
+1. `task6a3a-project-io-e2e.mjs` `stale-render-job-inert`: after boot #2
+   settles silently, a valid job id is explicitly planted in `sessionStorage`
+   with no reload, proving `loadProjectV2` actively clears a present id during
+   import (id → null, zero render traffic, no dialog/progress); the scenario
+   comment now describes both the boot #1 404 forget and this clearing check.
+2. `task6a3b3-restore-job-e2e.mjs` `case-10`: part (b) now releases a restored
+   job's stale `90%` poll and its late `404` cancel while a subsequent fresh
+   export is actively running (`30% · 3/10 khung`), asserting the fresh export's
+   live status is byte-identical before/after with zero alerts (previously only
+   covered by probe `B3-P1`); part (a) unchanged.
+3. `task6a3b3-reload-live.mjs`: the post-reload poll slice is now anchored at
+   `reloadPollMark` (poll count at reload) instead of `reloadMark` (marks,
+   which also count POSTs), with added assertions that at least one post-reload
+   poll exists and every poll targets the admitted job id;
+   `reload-live.verify.json` records the exact count.
+4. Matrix over-attribution (non-ready consent gating attributed to `S10`/
+   `case-17`, which boot straight to `BOOTSTRAP_READY`) corrected in the
+   additive [REQUIREMENT_TEST_MATRIX_ADDENDUM.md](/home/kross/6a3b3-polish-evidence/REQUIREMENT_TEST_MATRIX_ADDENDUM.md);
+   genuine non-ready gating (consent, declined, failed, recovery reset) is
+   `case-09-bootstrap-gating` + probe `B3-P5`. The archived matrix remains
+   immutable.
+
+Verification (sequential from `remotion/`): `task6a3b3-restore-job-e2e.mjs`
+14/14, `task6a3b3-reload-live.mjs` PASS (exact `postReloadPolls`),
+`task6a3a-project-io-e2e.mjs` 24/24, `studio:check` 402/402, protected-path/
+`App.tsx` diffs empty, both evidence `sha256sum -c` manifests pass. Logs:
+`/home/kross/6a3b3-polish-evidence/`. Local commit only.

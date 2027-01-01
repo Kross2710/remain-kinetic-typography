@@ -803,10 +803,12 @@ const SCENARIOS = {
   },
 
   // §3 a render job id can never belong to a replaced document. The stale id is planted BEFORE
-  // the first bootstrap. B.3 restoration is now active on BOOTSTRAP_READY: a valid-format stale
-  // id is polled once, the real server 404s (restart loss), and the authorized 404 path forgets
-  // the id with the restart-loss error — still zero POST /api/render, no export dialog, no
-  // progress UI at every checkpoint; the later import keeps the id absent.
+  // the first bootstrap: B.3 restoration is active on BOOTSTRAP_READY, so a valid-format stale id
+  // is polled once, the real server 404s (restart loss), and the authorized 404 path forgets it
+  // with the restart-loss error. A second explicit check then plants a valid job id WITHOUT
+  // reloading and proves loadProjectV2 actively clears a PRESENT id during import (the import's
+  // own write proves the clear) — with zero render traffic, no dialog, no progress at every
+  // checkpoint, and the boot #1 404 forget verified above.
   async 'stale-render-job-inert'(p,origin) {
     const renders = [];
     p.on('request',request => {if (request.url().includes('/api/render')) renders.push({method:request.method(),url:request.url()});});
@@ -831,13 +833,17 @@ const SCENARIOS = {
       'the stale job id stays forgotten');
     assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog after reload');
     assert.equal(await p.locator('.render-progress').count(),0,'no render progress after reload');
+    // Second explicit check: plant a valid id with NO reload, then prove the import's
+    // loadProjectV2 actively clears a PRESENT id (not merely keeps it absent).
+    await p.evaluate(() => window.sessionStorage.setItem('remain-studio-v2-job-id','stale-job-6a3a-before-import'));
     const before = await idle(p,'seeded + idle');
     await importProject(p,jsonFile(oracle(DOC_B),'job.json'));
     await waitFooter(p,'Đã nạp');
-    await changed(p,before,'import keeps the job id absent');
+    await changed(p,before,'import clears the planted job id');
     assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),null,
-      'the import keeps the job id absent');
-    assert.deepEqual(renders.filter(r => r.method === 'POST'),[],'no POST render request from a stale job id');
+      'the import actively clears a planted job id');
+    assert.equal(renders.length,settledRenders,'planting and importing a valid id causes zero render traffic');
+    assert.deepEqual(renders.filter(r => r.method === 'POST'),[],'no POST render request from a planted job id');
     assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog after import');
     assert.equal(await p.locator('.render-progress').count(),0,'no render progress after import');
   },
