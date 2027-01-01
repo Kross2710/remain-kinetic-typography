@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {startStudioServer} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const ff=(args,input)=>execFileSync('ffmpeg',['-v','error','-threads','1',...args],{input,maxBuffer:16*1024*1024});
 const scratch=await mkdtemp(join(tmpdir(),'remain-perspective-studio-'));
@@ -20,6 +21,7 @@ try {
   const page=await browser.newPage({viewport:{width:1440,height:900},acceptDownloads:true});
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await waitBootstrap(page,'ready');
   const btn=name=>page.getByRole('button',{name,exact:true});
   // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
   const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true});
@@ -34,7 +36,7 @@ try {
   await btn('Áp dụng lời').click();
   await page.getByRole('button',{name:/^Tua đến dòng 1: Wall/}).click();
   await tab('Hiệu ứng').click();
-  await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('classic');
+  await page.getByRole('combobox',{name:/Mẫu kiểu chữ/}).selectOption('classic');
   await page.locator('.inspector').getByRole('button',{name:'Gắn vào clip',exact:true}).click();
   // Selecting the timeline block already opens the perspective handles.
   const stage=page.locator('.stage > div');

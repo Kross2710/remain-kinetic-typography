@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {startStudioServer} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const server = await startStudioServer({port: 0, dev: true, bindHost: '127.0.0.1'});
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -15,9 +16,10 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
+  await waitBootstrap(page, 'ready');
   // This test exercises the legacy ripple, which is still used by Web Match.
   await page.getByRole('tab',{name:'Hiệu ứng',exact:true}).click();
-  await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('web-match');
+  await page.getByRole('combobox',{name:/Mẫu kiểu chữ/}).selectOption('web-match');
   await page.getByRole('tab',{name:'Canh từ',exact:true}).click();
   const slider = page.getByRole('slider', {name: 'Vị trí timeline'});
   const viewport = page.locator('.timeline-viewport');
@@ -126,7 +128,10 @@ try {
   await viewport.evaluate(el => { el.scrollLeft = el.scrollWidth; });
   await late.waitFor();
   const after = await getLanePositions();
-  assert.equal(after.length, 4);
+  // V2 keeps the background-effect lanes mounted even under the Web Match
+  // strategy (timedBackgroundAvailable=Boolean(v2)||!webMatch), so the viewport
+  // holds ruler + video + audio + lyric + 2 background rows.
+  assert.equal(after.length, 6);
   assert.ok(after[0] < before[0]);
   assert.ok(after.every((x, i) => x - before[i] === after[0] - before[0]), 'All tracks and ruler pan together');
   await late.click();
@@ -162,6 +167,7 @@ try {
   }, undefined, {timeout: 3000});
   const mobile = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   await mobile.goto(base);
+  await waitBootstrap(mobile, 'ready');
   await mobile.getByRole('button', {name: 'Vừa khung'}).click();
   await mobile.locator('.timeline-ruler').tap({position: {x: 150, y: 22}});
   const mobileValue = Number(await mobile.getByRole('slider', {name: 'Vị trí timeline'}).inputValue());

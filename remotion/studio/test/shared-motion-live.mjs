@@ -9,6 +9,7 @@ import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
 import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-shared-motion-'));
 await mkdir(out,{recursive:true});
@@ -27,6 +28,7 @@ try{
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(base);
+  await waitBootstrap(page,'ready');
   // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
   const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const load=async (name,p)=>{
@@ -38,20 +40,39 @@ try{
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const current=page.locator('[data-lyric-preset]');
   const stage=page.locator('.stage');
-  await page.addStyleTag({content:'.stage.stage {width:720px!important;height:1280px!important;max-width:none!important;max-height:none!important;margin:0!important;border:0!important;border-radius:0!important;padding:0!important}.stage.stage > div {max-width:none!important;border:0!important;box-shadow:none!important}'});
+  await page.addStyleTag({content:'.stage.stage {flex:0 0 auto!important;width:720px!important;height:1280px!important;max-width:none!important;max-height:none!important;margin:0!important;border:0!important;border-radius:0!important;padding:0!important}.stage.stage > div {max-width:none!important;border:0!important;box-shadow:none!important}'});
+  // The V2 panels layout distributes the stage with flex:1, so the height pin
+  // needs flex-basis control to actually yield the 720x1280 composition box.
+  await page.setViewportSize({width:1720,height:2400});
   async function seek(frame){
     await slider.fill(String(frame));
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
     assert.equal(await slider.inputValue(),String(frame));
   }
   await tab('Hiệu ứng');
-  const preset=page.getByLabel('Preset chữ');
-  const scope=page.getByLabel('Phạm vi hiệu ứng');
-  const panel=page.getByRole('group',{name:'Hiệu ứng dùng chung'});
-  const checkboxes=panel.getByRole('checkbox');
-  assert.equal(await checkboxes.count(),5);
-  assert.equal(await panel.getByRole('checkbox',{checked:true}).count(),0);
-  for(const option of await checkboxes.all())await option.check();
+  // V2 wraps each select in a <label> whose accessible name includes the option
+  // text, so exact-name matching fails; match the label prefix instead.
+  const preset=page.getByLabel(/Mẫu kiểu chữ/);
+  const scope=page.getByLabel(/Phạm vi hiệu ứng/);
+  const stageSelect=page.getByLabel(/Sân khấu/);
+  const entranceSelect=page.getByLabel(/Vào câu/);
+  const wordAnimSelect=page.getByLabel(/Nhấn từ/);
+  const continuousSelect=page.getByLabel(/Liên tục/);
+  const hookSelect=page.getByLabel(/Hook vào câu/);
+  // The migrated V1 classic fixture starts on the Classic template defaults.
+  assert.equal(await stageSelect.inputValue(),'single');
+  assert.equal(await entranceSelect.inputValue(),'classic-rise');
+  assert.equal(await wordAnimSelect.inputValue(),'classic-snap');
+  assert.equal(await continuousSelect.inputValue(),'none');
+  assert.equal(await hookSelect.inputValue(),'default');
+  const setSharedSlots=async()=>{
+    await stageSelect.selectOption('lyric-flow');
+    await entranceSelect.selectOption('web-entry');
+    await wordAnimSelect.selectOption('karaoke-wipe');
+    await continuousSelect.selectOption('hold-drift');
+    await hookSelect.selectOption('ink-reveal');
+  };
+  await setSharedSlots();
   await seek(9);
   assert.equal(await current.getAttribute('data-shared-entry'),'true');
   assert.equal(await current.getAttribute('data-motion-drift'),'true','Drift marks the active line');
@@ -59,29 +80,32 @@ try{
   assert.ok(fill>0 && fill<1,'Partial fill in the second grapheme');
   await preset.selectOption('aurora');
   assert.equal(await current.getAttribute('data-lyric-preset'),'aurora');
-  assert.equal(await panel.getByRole('checkbox',{checked:true}).count(),5);
+  // V2 applies templates atomically: every slot resets to the new template.
+  assert.equal(await entranceSelect.inputValue(),'aurora-rise');
+  assert.equal(await wordAnimSelect.inputValue(),'aurora-smooth');
+  assert.equal(await continuousSelect.inputValue(),'none');
+  assert.equal(await stageSelect.inputValue(),'single');
+  assert.equal(await hookSelect.inputValue(),'default');
   await preset.selectOption('web-match');
   await page.frameLocator('iframe[data-web-match]').locator('html[data-web-match-frame]').waitFor();
-  assert.equal(await panel.count(),0);
+  assert.equal(await page.locator('[data-section="effects"]').count(),0);
   await preset.selectOption('whisper');
-  assert.equal(await panel.getByRole('checkbox',{checked:true}).count(),5);
+  await setSharedSlots();
   await seek(78);
   assert.equal(await current.getAttribute('data-lyric-preset'),'whisper');
   await scope.selectOption('line');
-  const lineDrift=panel.getByRole('combobox',{name:/Trôi nhẹ/});
-  assert.equal(await lineDrift.isDisabled(),true,'Whisper lines use their own drift');
-  await preset.selectOption('aurora');
-  assert.equal(await lineDrift.isEnabled(),true);
-  assert.equal(await current.getAttribute('data-motion-drift'),'true','Aurora line inherits project drift in a Whisper project');
+  assert.equal(await continuousSelect.inputValue(),'inherit','A line without an override inherits the Whisper project drift');
+  assert.equal(await current.getAttribute('data-motion-drift'),'true','Whisper lines drift through the inherited project channel');
   await scope.selectOption('project');
-  const projectDrift=panel.getByRole('checkbox',{name:/Trôi nhẹ/});
-  await projectDrift.uncheck();
-  assert.equal(await current.getAttribute('data-motion-drift'),null,'Turning off project drift reaches the Aurora line');
-  await projectDrift.check();
+  await continuousSelect.selectOption('none');
+  assert.equal(await current.getAttribute('data-motion-drift'),null,'Turning off project drift removes drift from every line');
+  await continuousSelect.selectOption('hold-drift');
   await scope.selectOption('line');
+  await wordAnimSelect.selectOption('karaoke-wipe');
   await page.getByRole('button',{name:'Dùng kiểu mặc định',exact:true}).click();
   await scope.selectOption('project');
-  assert.equal(await current.getAttribute('data-lyric-preset'),'whisper');
+  assert.equal(await current.getAttribute('data-lyric-preset'),'whisper','A line-only motion override must not pin its preset');
+  await page.getByRole('button',{name:'Đánh dấu hook',exact:true}).click();
   assert.ok(await current.locator('[data-motion-ink]').count()>0);
   assert.equal(await current.locator('[data-held-glyph]').first().evaluate(el=>el.style.opacity),'0');
   const scroll=page.locator('[data-flow-offset]');
@@ -95,15 +119,16 @@ try{
   await seek(143);
   assert.ok(Number(await current.locator('[data-held-glyph]').first().evaluate(el=>el.style.opacity))>0,'Held word becomes visible when sung');
   await scope.selectOption('line');
-  const wipe=panel.getByRole('combobox',{name:/Karaoke/});
-  await wipe.selectOption('off');
+  const wipe=wordAnimSelect;
+  await wipe.selectOption('none');
   assert.equal(await current.locator('[data-motion-wipe]').count(),0);
   await wipe.selectOption('inherit');
   assert.ok(await current.locator('[data-motion-wipe]').count()>0);
-  await wipe.selectOption('off');
+  await wipe.selectOption('none');
   await scope.selectOption('project');
   await preset.selectOption('classic');
   assert.equal(await current.getAttribute('data-lyric-preset'),'classic','A line-only motion override must not pin its preset');
+  await setSharedSlots();
   await seek(15);
   assert.ok(await current.locator('[data-motion-wipe]').count()>0,'Other lines inherit the project wipe');
   await tab('Project');
@@ -112,9 +137,15 @@ try{
   const file=join(out,'shared-motion.project.json');
   await (await downloading).saveAs(file);
   const saved=JSON.parse(await readFile(file,'utf8'));
-  assert.deepEqual(saved.effect.motion,{enter:true,wipe:true,ink:true,drift:true,flow:true});
-  assert.deepEqual(saved.cues[1].motion,{wipe:false});
-  assert.equal(saved.cues[1].effect,undefined);
+  assert.equal(saved.version,2);
+  assert.equal(saved.style.effects.entrance.id,'web-entry');
+  assert.equal(saved.style.effects.wordAnim.id,'karaoke-wipe');
+  assert.equal(saved.style.effects.continuous.id,'hold-drift');
+  assert.equal(saved.style.stage.id,'lyric-flow');
+  assert.equal(saved.style.effects.hookEntrance.id,'ink-reveal');
+  assert.equal(saved.cues[1].styleOverride.effects.wordAnim.id,'none');
+  assert.equal(saved.cues[1].hook,true);
+  assert.equal(saved.cues[0].styleOverride,undefined);
   await load('restored.json',saved);
   await seek(90);
   assert.equal(await current.locator('[data-motion-wipe]').count(),0);
@@ -123,7 +154,7 @@ try{
   await scope.selectOption('line');
   await wipe.selectOption('inherit');
   // The export fixture matches the picture on the preview, after inheriting.
-  const mix={...saved,cues:saved.cues.map(({motion,...cue})=>cue),renderRange:{startFrame:72,endFrame:150}};
+  const mix={...saved,cues:saved.cues.map(({styleOverride,...cue})=>cue),renderRange:{startFrame:72,endFrame:150}};
   const samples=[74,82,103,143];
   for(const frame of samples){
     await seek(frame);

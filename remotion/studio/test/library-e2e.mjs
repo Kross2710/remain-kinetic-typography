@@ -15,6 +15,7 @@ import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
 import {startStudioServer} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const shotsDir=join(fileURLToPath(new URL('../',import.meta.url)),'.studio-isolation/shots-phase5');
 mkdirSync(shotsDir,{recursive:true});
@@ -50,6 +51,7 @@ try{
   page.on('pageerror',error=>errors.push(error.message));
   page.on('dialog',dialog=>void dialog.accept());
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await waitBootstrap(page,'ready');
   const dock=page.locator('.library');
   await dock.waitFor();
   const nav=dock.getByRole('tablist',{name:'Danh mục thư viện'});
@@ -164,15 +166,19 @@ try{
   await apply('Classic').click();
   assert.equal(await apply('Classic').getAttribute('aria-pressed'),'true');
   assert.equal(await apply('Whisper').getAttribute('aria-pressed'),'false');
-  assert.equal(await page.getByLabel('Preset chữ').inputValue(),'classic','Template apply must drive the same V1 preset state as the Inspector');
+  // The Inspector template select lives in the Hiệu ứng tab; open it to verify
+  // the library apply drives the same V2 template state.
+  await page.locator('.inspector-tabs').getByRole('tab',{name:'Hiệu ứng',exact:true}).click();
+  assert.equal(await page.getByRole('combobox',{name:/Mẫu kiểu chữ/}).inputValue(),'classic','Template apply must drive the same V2 template state as the Inspector');
   await apply('Web Match').click();
   assert.equal(await apply('Web Match').getAttribute('aria-pressed'),'true');
   assert.equal(await apply('Classic').getAttribute('aria-pressed'),'false');
   await page.frameLocator('iframe[data-web-match]').locator('html[data-web-match-frame]').waitFor({timeout:15_000});
-  // Task 5 gating: native background effects are unavailable under Web Match.
+  // V2 gating: Web Match disables native typed effects but keeps timeline
+  // backgrounds (strategy-independent), unlike V1 which disabled backgrounds too.
   await category('Effects');
-  await dock.getByText('Chế độ Web Match không dùng hiệu ứng nền native.').waitFor();
-  assert.equal(await dock.getByRole('button',{name:'Thêm tại vị trí phát'}).first().isDisabled(),true);
+  await dock.getByText('Web Match không áp dụng hiệu ứng chữ native.').waitFor();
+  assert.equal(await dock.getByRole('button',{name:'Thêm tại vị trí phát'}).first().isDisabled(),false);
   await category('Templates');
   await apply('Classic').click();
   await page.locator('iframe[data-web-match]').waitFor({state:'detached'});
@@ -189,8 +195,13 @@ try{
   const previews=dock.locator('.library-effect');
   const previewCount=await previews.count();
   assert.ok(previewCount>0);
-  assert.equal(await previews.locator('.chip-preview').count(),previewCount,'Every catalog entry must be marked preview-only');
-  assert.equal(await dock.locator('.library-effect button').count(),0,'Preview-only entries must not offer functional Apply actions');
+  // V2 runtime activation: catalog entries now offer a real project-scoped Apply
+  // action (typedEffects.apply) instead of the preview-only chip.
+  assert.equal(await previews.locator('.chip-preview').count(),0,'Preview-only chips are replaced by real Apply actions once V2 runtime is active');
+  assert.equal(await dock.locator('.library-effect button').count(),previewCount,'Every catalog entry must offer its Apply action');
+  const applyNames=await dock.locator('.library-effect button').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('aria-label')));
+  assert.ok(applyNames.every(name=>name!==null&&/^Áp dụng .+ cho project$/.test(name)),`Catalog Apply actions target the project scope: ${applyNames.join(', ')}`);
+  assert.equal(new Set(applyNames).size,previewCount,'Catalog Apply actions must be unique per entry');
   assert.ok(await dock.locator('.library-effect[data-hook]').count()>=1);
   assert.equal(await dock.locator('.chip-hook').first().textContent(),'Hook');
   assert.ok(await dock.locator('.chip').filter({hasText:'Chỉ chạy'}).count()>0,'Compatibility restrictions must be surfaced');
@@ -236,7 +247,7 @@ try{
   const downloading=page.waitForEvent('download');
   await dock.getByRole('button',{name:'Lưu project',exact:true}).click();
   const json=JSON.parse(await readFile(await (await downloading).path(),'utf8'));
-  assert.equal(json.version,1,'V1 export must stay clearly the current project format');
+  assert.equal(json.version,2,'V2 export is the current canonical project format');
   assert.equal(json.cues.length,1);
   assert.equal(json.videoTrack.length,1);
   await dock.getByRole('button',{name:'Đặt lại bố cục',exact:true}).click();

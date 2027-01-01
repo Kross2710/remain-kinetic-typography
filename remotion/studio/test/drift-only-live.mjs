@@ -1,5 +1,5 @@
 // Run from remotion/: node studio/test/drift-only-live.mjs [artifact directory]
-// Regression test for the drift-only configuration (only "Trôi nhẹ" on, no shared
+// Regression test for the drift-only configuration (only hold drift on, no shared
 // entry/ink). The hold drift must not start while the words are still entering:
 // its anchor is the base preset's default entry (entry + stagger * (words-1)), so
 // drift stays zero until the last word settles, then eases in. Before the fix the
@@ -20,6 +20,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-drift-only-'));
 await mkdir(out,{recursive:true});
@@ -49,6 +50,7 @@ try{
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(base);
+  await waitBootstrap(page,'ready');
   // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
   const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const load=async (name,p)=>{
@@ -63,12 +65,10 @@ try{
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
     assert.equal(await slider.inputValue(),String(frame));
   }
-  // Force the drift-only motion state explicitly (aurora, only "Trôi nhẹ" on).
+  // Force the drift-only motion state explicitly (aurora template, continuous = hold-drift).
   await tab('Hiệu ứng');
-  await page.getByLabel('Preset chữ').selectOption('aurora');
-  const panel=page.getByRole('group',{name:'Hiệu ứng dùng chung'});
-  for(const option of await panel.getByRole('checkbox').all())await option.uncheck();
-  await page.getByLabel(/Trôi nhẹ/).check();
+  await page.getByLabel('Mẫu kiểu chữ').selectOption('aurora');
+  await page.getByLabel('Liên tục').selectOption('hold-drift');
 
   const readTransform=()=>page.evaluate(()=>{
     const el=document.querySelector('[data-lyric-preset="aurora"]');
@@ -83,7 +83,13 @@ try{
   await seek(300);
   const after=await readTransform();
 
-  const translateY=transform=>Number((transform.match(/translateY\((-?[\d.]+)px\)/)||[])[1]);
+  // V2 omits the inline transform entirely when drift is zero (entrance motion
+  // lives per-word; the line-level transform carries drift only), so a missing
+  // transform reads as 0px — the same value V1's identity translateY(0px) had.
+  const translateY=transform=>{
+    const m=transform.match(/translateY\((-?[\d.]+)px\)/);
+    return m?Number(m[1]):0;
+  };
   const duringY=translateY(during);
   const afterY=translateY(after);
   console.log(`during entry translateY (frame 45): ${duringY}px`);
@@ -97,7 +103,10 @@ try{
   // stage at a during-entry frame (no drift) and an after-entry frame (drift in),
   // render that exact range to MP4, then compare the extracted frames pixel-for-pixel.
   const stage=page.locator('.stage');
-  await page.addStyleTag({content:'.stage.stage {width:720px!important;height:1280px!important;max-width:none!important;max-height:none!important;margin:0!important;border:0!important;border-radius:0!important;padding:0!important}.stage.stage > div {max-width:none!important;border:0!important;box-shadow:none!important}'});
+  await page.addStyleTag({content:'.stage.stage {flex:0 0 auto!important;width:720px!important;height:1280px!important;max-width:none!important;max-height:none!important;margin:0!important;border:0!important;border-radius:0!important;padding:0!important}.stage.stage > div {max-width:none!important;border:0!important;box-shadow:none!important}'});
+  // The V2 panels layout distributes the stage with flex:1, so the height pin
+  // needs flex-basis control to actually yield the 720x1280 composition box.
+  await page.setViewportSize({width:1720,height:2400});
   const samples=[45,115];
   for(const frame of samples){
     await seek(frame);

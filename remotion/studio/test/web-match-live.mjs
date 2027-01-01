@@ -13,6 +13,7 @@ import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
 import {FPS} from '../project.mjs';
 import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-web-match-'));
@@ -63,26 +64,40 @@ try{
   page.on('pageerror',error=>errors.push(`studio: ${error.message}`));
   page.on('requestfailed',req=>{if(!req.failure()?.errorText.includes('ERR_ABORTED'))errors.push(`network: ${req.url()}: ${req.failure()?.errorText}`);});
   await page.goto(studioUrl);
+  await waitBootstrap(page,'ready');
   // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
   const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await tab('Hiệu ứng');
-  const scope=page.getByLabel('Phạm vi hiệu ứng');
-  const preset=page.getByLabel('Preset chữ');
-  await scope.selectOption('line');
-  assert.ok(await preset.locator('option[value="web-match"]').isDisabled());
-  await scope.selectOption('project');
+  // V2 keeps the template select at project scope only; Web Match is a project strategy.
+  // V2 wraps the select in a <label> that includes the option text, so match by prefix.
+  const preset=page.getByLabel(/Mẫu kiểu chữ/);
   await preset.selectOption('web-match');
   const iframe=page.frameLocator('iframe[data-web-match]');
   await iframe.locator('html[data-web-match-frame="0"]').waitFor();
+  await tab('Project');
+  await page.locator('#project-file').setInputFiles(join(out,'web-match.project.json'));
+  await page.getByText('Đã nạp web-match.project.json',{exact:false}).waitFor();
+  // Load the project first: loading a project file replaces the project (and
+  // its video reference), so the media upload must come after it.
   await tab('Media');
   await page.locator('#audio-file').setInputFiles(join(root,'assets/audio/clip.mp3'));
   await page.locator('#video-file').setInputFiles(join(root,'assets/video/bg-web-desktop.mp4'));
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   await page.waitForFunction(()=>Number(document.querySelector('input[aria-label="Vị trí timeline"]')?.max)>2000);
-  await tab('Project');
-  await page.locator('#project-file').setInputFiles(join(out,'web-match.project.json'));
-  await page.getByText('Đã nạp web-match.project.json',{exact:false}).waitFor();
-  await page.addStyleTag({content:'.stage.stage {width:1280px!important;height:720px!important;max-width:none!important;max-height:none!important;margin:0!important;border:0!important;border-radius:0!important;padding:0!important}.stage.stage > div {max-width:none!important;border:0!important;box-shadow:none!important}'});
+  await page.addStyleTag({content:'.stage.stage {flex:0 0 auto!important;width:1280px!important;height:720px!important;max-width:none!important;max-height:none!important;margin:0!important;border:0!important;border-radius:0!important;padding:0!important}.stage.stage > div {max-width:none!important;border:0!important;box-shadow:none!important}'});
+  // The V2 panels layout distributes the stage with flex:1, so the height pin
+  // needs flex-basis control to actually yield the 1280x720 composition box.
+  await page.setViewportSize({width:1720,height:2400});
+  // The viewer panel is a resizable flex-ratio wrapper (~0.48 of the row), so
+  // the pinned 1280-wide stage would clip. Give the viewer column the whole row
+  // (capture prep only — no app code touched).
+  await page.evaluate(()=>{
+    const viewer=document.querySelector('.viewer');
+    const col=viewer.parentElement.parentElement;
+    const row=col.parentElement;
+    for(const child of row.children)if(child!==col)child.style.display='none';
+    col.style.flex='1 1 0%';
+  });
   const active=iframe.locator('.line.is-active');
   const stage=page.locator('.stage');
   const state=(root)=>{
@@ -97,16 +112,11 @@ try{
   },{frame,prev,fps:FPS});
   async function seek(frame){
     await slider.fill(String(frame));
+    // V2 gate: the iframe document carries the composition frame on <html>
+    // (bootWebMatch sets data-web-match-frame after every deterministic step).
+    // The iframe's #bgvideo is a hidden no-op sink — Remotion owns the media —
+    // so there is no background video inside the iframe to await anymore.
     await iframe.locator(`html[data-web-match-frame="${frame}"]`).waitFor();
-    await iframe.locator('video.bgvideo').evaluate((el,t)=>new Promise((resolve,reject)=>{
-      const deadline=performance.now()+6000;
-      const check=()=>{
-        if(Math.abs(el.currentTime-t)<.08 && !el.seeking)resolve();
-        else if(performance.now()>deadline)reject(Error(`Background seek wanted ${t}, reached ${el.currentTime} (state ${el.readyState})`));
-        else requestAnimationFrame(check);
-      };
-      check();
-    }),frame/FPS,{timeout:7000});
   }
   let prev=0;
   const snapshots=new Map();

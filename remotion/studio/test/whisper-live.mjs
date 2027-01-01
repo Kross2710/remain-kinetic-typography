@@ -10,6 +10,7 @@ import {chromium} from 'playwright-core';
 import {PRESETS} from '../effects.mjs';
 import {FPS, importLyrics} from '../project.mjs';
 import {startStudioServer,upscaleVideoFilter} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const out=process.argv[2]?resolve(process.argv[2]):await mkdtemp(join(tmpdir(),'remain-whisper-'));
 const mode=process.argv[3] ?? 'verify';
@@ -37,6 +38,7 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(base);
+  await waitBootstrap(page,'ready');
   // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
   const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const stage=page.locator('.stage');
@@ -102,7 +104,7 @@ try {
     }
   }else{
     await tab('Hiệu ứng');
-    assert.equal(await page.getByLabel('Preset chữ').inputValue(),'whisper','Fresh Studio must default to Whisper');
+    assert.equal(await page.getByLabel('Mẫu kiểu chữ').inputValue(),'whisper','Fresh Studio must default to Whisper');
     if(legacyGolden) for(const preset of ['classic','aurora']){
       await load({...project,effect:PRESETS[preset]});
       await preview(preset,samples,true);
@@ -144,7 +146,14 @@ try {
     await seek(1888);
     assert.equal(await pose(),at1888);
     await page.addStyleTag({content:'.stage.stage { padding:0 !important; } .stage.stage > div { max-width:none !important; border:0 !important; box-shadow:none !important; }'});
+    // V2 workspace: pin the stage to the 720x1280 composition box and strip the
+    // side docks so the element capture is exactly the composition pixels
+    // (the V1 layout pinned the stage height implicitly; the V2 panels layout
+    // distributes it with flex:1 and the pinned width overflows into the dock).
+    await page.setViewportSize({width:1720,height:2400});
+    const capture=await page.addStyleTag({content:'.library{display:none !important} .inspector{display:none !important} .studio{max-width:none !important;margin:0 !important;padding:0 !important} .stage.stage{flex:0 0 auto !important} .workspace,.workspace>*{align-self:stretch !important;margin:0 !important} .viewer{width:auto !important;max-width:none !important}'});
     await preview('whisper-preview',samples);
+    await capture.evaluate(el=>el.remove());
     const makeCue=(text,start,override)=>({text,start,words:[{text,start}],...(override?{effect:override}:{})});
     await load({...p,cues:[makeCue('First',0),makeCue('Second',.2),makeCue('Third',.4),makeCue('Fourth',.6,PRESETS.aurora)]});
     await seek(18);
