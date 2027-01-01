@@ -1,6 +1,6 @@
 # REMAIN Studio V2 — Phase 6B Plan (Center Preview & Contextual Collapsible Composable Inspector)
 
-> **Prerequisite:** Phase 6A.3-C final integration acceptance complete — implementation HEAD `b74b2a4fc1669525fc459dec063103a3244751a6` (tree clean except `?? node_modules/`, branch `studio-v2-opencut-ui`), published runtime `a8396ce090186a9fe48e349e08bea9892f362b48` (tree `70ecf170a71b617502e50bd7d5d47732e4d412f2`), acceptance report [studio-v2-task-6a3c-report.md](./studio-v2-task-6a3c-report.md) (§31 of [studio-v2-status.md](./studio-v2-status.md)), evidence archive `/home/kross/6a3c-evidence/`. Preview parity frozen at 12/12 App references vs `/home/kross/r1-evidence/refs` with `maxChannelDelta=0` (native zero-channel tolerance; Web Match four-channel tolerance). **Phase 6B requires explicit owner authorization before implementation begins.** This document is a plan-only artifact — it authorizes no runtime, test, or protected-path edits. The engine feature freeze (anchor `319bb659aabf08265b2be8b83cea744d618e8fc0`) holds for the entire phase.
+> **Prerequisite:** Phase 6A.3-C final integration acceptance complete — docs close `b74b2a4fc1669525fc459dec063103a3244751a6` (tree clean except `?? node_modules/`, branch `studio-v2-opencut-ui`), published runtime `a8396ce090186a9fe48e349e08bea9892f362b48` (tree `70ecf170a71b617502e50bd7d5d47732e4d412f2`), acceptance report [studio-v2-task-6a3c-report.md](./studio-v2-task-6a3c-report.md) (§31 of [studio-v2-status.md](./studio-v2-status.md)), evidence archive `/home/kross/6a3c-evidence/`. Preview parity frozen at 12/12 App references vs `/home/kross/r1-evidence/refs` with `maxChannelDelta=0` (native zero-channel tolerance; Web Match four-channel tolerance). **Phase 6B requires explicit owner authorization before implementation begins.** This document is a plan-only artifact — it authorizes no runtime, test, or protected-path edits. The engine feature freeze (anchor `319bb659aabf08265b2be8b83cea744d618e8fc0`) holds for the entire phase.
 
 ---
 
@@ -50,7 +50,7 @@ The complete action set (`editor-v2.mjs:379–466`) is exactly: `undo`, `redo`, 
 
 ### 2.3 Current wiring facts (must be preserved)
 
-- `EffectsPanelV2` is mounted at `App.tsx:1887` inside the `effects` tab; `onStyle`/`onEntranceParams` dispatch `updateProjectStyle` / `updateCueStyleOverride` (lines 1890–1893); `changeSlot` (line 808) maps line+`inherit` → `resetCueOverridePath(['effects', key])`, `fallback` → `null`, otherwise `validateSlotOverride` — atomic same-`id`/different-`id` semantics unchanged.
+- `EffectsPanelV2` is mounted at `App.tsx:1887` inside the `effects` tab; `onStyle`/`onEntranceParams` dispatch `updateProjectStyle` / `updateCueStyleOverride` (lines 1890–1893); `changeSlot` (line 808) maps line+`inherit` → `resetCueOverridePath(['effects', key])`, `fallback` → `null`, otherwise `validateSlotOverride` — atomic same-`id`/different-`id` semantics unchanged. In 6B.2, `App.tsx` will minimally widen the `EffectsPanelV2` callback props (project-scope `backgroundDefaults`/`strategy`, line-scope `flowParticipation`, and generic per-slot param updates for `exit`/`wordAnim`/`continuous`) while still dispatching exclusively through the existing frozen `updateProjectStyle` / `updateCueStyleOverride` actions.
 - `resolvedCue` (`App.tsx:805`) calls `resolveCueStyle(style, cueV2, {explicitSongTiming, cueHasAttachment, hasVideo})` — the inspector's only style-truth source.
 - Space/T keyboard tap guards (`tapFromKeyboard`, `App.tsx:1471–1472`) remain gated on `inspectorTab==='sync'`; the five inspector tabs (`sync/media/lyrics/effects/project`, lines 1844–1850) are unchanged.
 - Workspace shell: vertical/horizontal `ResizablePanelGroup` (`App.tsx:2072–2096`) with `PANEL_BOUNDS` min/max and persisted layout prefs; stacked fallback below the desktop breakpoint. The inspector panel width bounds are owned by Phase 4 — 6B does not change them.
@@ -93,7 +93,7 @@ The complete action set (`editor-v2.mjs:379–466`) is exactly: `undo`, `redo`, 
 
 1. Wrap the existing control groups of `EffectsPanelV2` in `CollapsibleSection`s per §3; keep every existing control, callback, aria attribute, and the diagnostics list intact.
 2. Preserve focus-return on close (built into the primitive) and keyboard reachability of every control; no `display:none` on focused content without the primitive's focus handling.
-3. Gate: `npm run studio:check`, `task6a1-editor-e2e.mjs` (self-start), `workspace-e2e`/`workspace-shell-e2e`, preview parity harness (`task6a1-app-references.mjs` / `verify-preview.mjs` vs `/home/kross/r1-evidence/refs`, `maxChannelDelta=0`) — all must pass with zero behavioral diff beyond grouping.
+3. Gate: `npm run studio:check`, `task6a1-editor-e2e.mjs` (self-start), `workspace-shell-e2e.mjs` (self-start; plus `workspace-e2e.mjs` against a running `STUDIO_TEST_URL` if exercised), preview parity harness (`task6a1-app-references.mjs --compare /home/kross/r1-evidence/refs`, `maxChannelDelta=0`) — all must pass with zero behavioral diff beyond grouping.
 
 ### 6B.2 — Full contract surface (G1–G12)
 
@@ -114,8 +114,8 @@ The complete action set (`editor-v2.mjs:379–466`) is exactly: `undo`, `redo`, 
 
 ## 5. Protected Boundaries
 
-- **The 139-path protected inventory** (`/home/kross/6a3a-final-independent-reacceptance/inventory.tsv`, column `protected`) is read-only throughout 6B. Explicitly included frozen modules: `Scene.tsx`, `ComposableLyricLine.tsx`, `composable-motion.mjs`, `effect-registry.mjs`, `style-resolve.mjs`, `style-templates.mjs`, `project-v2.mjs`, `migrate-v1-to-v2.mjs`, V1 `project.mjs` validators, `editor.mjs`, `editor-v2.mjs`, `session.mjs`, `session-v2.mjs`, `web-match.ts`, `WebMatch.tsx`, `assets/web-match/public-player.txt`, `server.mjs`, `render-entry.tsx`, `master-avc.mjs`, and the entire `export/` pipeline.
-- **Verification is by commit-range diff, not working-tree diff:** `git diff 319bb659aabf08265b2be8b83cea744d618e8fc0..<head> -- <protected-paths>` must be empty at every sub-task checkpoint (per CLAUDE.md engine-freeze rule).
+- **The 139-path protected inventory** (`/home/kross/6a3b1-evidence/protected-paths.txt`, verified identical to `/home/kross/6a3a-r6-evidence/protected/protected-paths.txt`) is read-only throughout 6B. Explicitly included frozen modules: `Scene.tsx`, `ComposableLyricLine.tsx`, `composable-motion.mjs`, `effect-registry.mjs`, `style-resolve.mjs`, `style-templates.mjs`, `project-v2.mjs`, `migrate-v1-to-v2.mjs`, V1 `project.mjs` validators, `editor.mjs`, `editor-v2.mjs`, `session.mjs`, `session-v2.mjs`, `export-snapshot.mjs`, `web-match.ts`, `WebMatch.tsx`, `assets/web-match/public-player.txt`, `server.mjs`, `render-entry.tsx`, `master-avc.mjs`, and the entire `export/` pipeline.
+- **Verification is by commit-range diff, not working-tree diff:** `git diff a8396ce090186a9fe48e349e08bea9892f362b48..<head> -- $(cat /home/kross/6a3b1-evidence/protected-paths.txt)` (and `3b199e4..<head>`) must be **empty** at every sub-task checkpoint, and the cumulative delta since engine freeze `git diff --numstat 319bb659aabf08265b2be8b83cea744d618e8fc0..<head> -- $(cat /home/kross/6a3b1-evidence/protected-paths.txt)` must remain strictly `session-v2.mjs` (`+93/−4`), `session-v2.d.mts` (`+15/−0`), and `session.d.mts` (`+1/−1`), with `export-snapshot.mjs`/`.d.mts` byte-identical to `3b199e4`.
 - **No edits to:** `remotion/studio/test/` beyond the single new `task6b-inspector-e2e.mjs`; any evidence/acceptance/publication directory; `/home/kross/r1-evidence/refs`; production services, deployment releases, or other worktrees.
 - **Confirmed-defect rule:** if a frozen contract cannot express a needed UI behavior (e.g., a reducer gap beyond §2.2), report reproducible evidence and stop — never fix in place, never weaken an assertion or tolerance.
 - Phase 4/5/6A guarantees are preserved: resizable shell + persisted layout prefs, Library dock five categories, gated one-way V1→V2 migration, CAS `writeId` checks, media tri-state (`undefined`/`null`/`string`), autosave-after-bootstrap ordering.
@@ -130,9 +130,9 @@ The complete action set (`editor-v2.mjs:379–466`) is exactly: `undo`, `redo`, 
 | Build | `npm run studio:build` | Success |
 | New suite | `node studio/test/task6b-inspector-e2e.mjs` (self-start) | All cases pass; 7 viewports 320–1440px; 44px targets |
 | Editor regression | `node studio/test/task6a1-editor-e2e.mjs` (self-start) | Pass |
-| Workspace | `workspace-e2e`, `workspace-shell-e2e` | Pass |
-| Preview parity | `task6a1-app-references.mjs` / `verify-preview.mjs` vs `/home/kross/r1-evidence/refs` | 12/12, `maxChannelDelta=0`; Web Match tolerance 4 unchanged |
-| Protected drift | `git diff 319bb65..<head> -- <139 protected paths>` | Empty |
+| Workspace | `node studio/test/workspace-shell-e2e.mjs` (self-start) | Pass |
+| Preview parity | `node studio/test/task6a1-app-references.mjs --compare /home/kross/r1-evidence/refs <out>` | 12/12, `maxChannelDelta=0`; Web Match tolerance 4 unchanged |
+| Protected drift | `git diff a8396ce..<head> -- <139 paths>` & `git diff --numstat 319bb65..<head> -- <139 paths>` | 0 new drift; cumulative delta strictly `session-v2.mjs` +93/−4, `session-v2.d.mts` +15/−0, `session.d.mts` +1/−1; `export-snapshot.*` byte-identical to `3b199e4` |
 | Baseline failures | accepted `perspective-studio-e2e` Linux ink-shift failure per [studio-v2-status.md](./studio-v2-status.md) | Unchanged, not treated as regression |
 
 Acceptance additionally requires: Vietnamese copy on all new controls; `templateId` still metadata-only (badge/dirty/reset only); no rendering branch on `templateId`; the center `Player` never remounts; and the final docs commit reported with exact HEAD + tree SHAs.
