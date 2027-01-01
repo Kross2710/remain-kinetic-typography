@@ -4,8 +4,12 @@
 // runtime; the V1 EffectsPanel stays byte-identical for the production path.
 // Template application goes through the accepted template APIs (applyTemplate /
 // resetProjectToTemplate + isTemplateCustomized); templateId stays metadata.
+// Phase 6B.1 (structure only): controls are grouped into default-open
+// CollapsibleSections; every control, label, aria attribute, and callback is
+// unchanged, and collapse state is UI-local (never persisted).
 import {useState} from 'react';
 import {Button} from '@/components/ui/button';
+import {CollapsibleSection} from '@/components/ui/collapsible';
 import {Input} from '@/components/ui/input';
 import {Checkbox} from '@/components/ui/checkbox';
 import {NativeSelect} from '@/components/ui/native-select';
@@ -87,57 +91,69 @@ export function EffectsPanelV2(p:Props) {
       <p className="hint">Đã chỉnh ngoài mẫu.</p>
       <Button type="button" variant="outline" size="sm" onClick={p.onResetTemplate}>Đặt lại theo mẫu</Button>
     </div>}
-    {!webMatch && <>
-      <div className="grid min-w-0 grid-cols-2 gap-2">
-        <label className="grid gap-1">Font chữ<NativeSelect value={effective.typography.font} onChange={e=>p.onStyle({typography:{font:e.target.value as FontId}},activeScope)}>{FONT_IDS.map(font=><option key={font} value={font}>{font}</option>)}</NativeSelect></label>
-        <label className="grid gap-1">Cỡ chữ<Input key={effective.typography.size} type="number" step="0.05" min={STYLE_BOUNDS.size.min} max={STYLE_BOUNDS.size.max} defaultValue={effective.typography.size}
-          onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}} onBlur={e=>{if(e.currentTarget.validity.valid&&e.currentTarget.value!==''&&Number(e.currentTarget.value)!==effective.typography.size)p.onStyle({typography:{size:Number(e.currentTarget.value)}},activeScope);}}/></label>
-        <label className="grid gap-1">Vị trí<NativeSelect value={effective.layout.position} onChange={e=>p.onStyle({layout:{position:e.target.value==='bottom'?'bottom':'center'}},activeScope)}><option value="center">Giữa</option><option value="bottom">Dưới</option></NativeSelect></label>
-        <label className="grid gap-1">Căn chữ<NativeSelect value={effective.layout.align} onChange={e=>p.onStyle({layout:{align:e.target.value as ProjectStyle['layout']['align']}},activeScope)}><option value="left">Trái</option><option value="center">Giữa</option><option value="right">Phải</option></NativeSelect></label>
-        {(['color','accent'] as const).map(key=><label key={key} className="grid gap-1">{key==='color'?'Màu chữ':'Màu nhấn'}
-          <Input key={effective.appearance[key]} type="color" defaultValue={effective.appearance[key]} className="min-h-9 p-1"
-            onBlur={e=>{if(e.currentTarget.value.toLowerCase()!==effective.appearance[key].toLowerCase())p.onStyle({appearance:{[key]:e.currentTarget.value}},activeScope);}}/></label>)}
-      </div>
-      <label className="grid gap-1">{EFFECT_CATEGORY_LABELS.stage}<NativeSelect value={p.style.stage.id} disabled={activeScope==='line'} onChange={e=>p.onStage(e.target.value)}>
-        {listCategoryEffects('stage').map(def=><option key={def.id} value={def.id}>{def.label}</option>)}
-      </NativeSelect></label>
-      {activeScope==='line' && <p className="hint">Sân khấu chỉ áp dụng cho toàn bộ project.</p>}
-      {(Object.keys(SLOT_LABELS) as LineEffectSlot[]).map(slot=><label key={slot} className="grid gap-1">{SLOT_LABELS[slot]}<NativeSelect
-        value={activeScope==='project'?p.style.effects[slot].id:overrideEffects?.[slot]?.id ?? 'inherit'}
-        onChange={e=>activeScope==='project'?p.onProjectEffect(slot,e.target.value):p.onLineEffect(slot,e.target.value)}>
-        {activeScope==='line' && <option value="inherit">Kế thừa project</option>}
-        {listCategoryEffects(slot).map(def=><option key={def.id} value={def.id}>{def.label}</option>)}
-      </NativeSelect></label>)}
-      {(['duration','stagger'] as const).map(key=>{
-        const value=(entrance as Partial<Record<typeof key,number>>)[key];
-        const bounds=entranceBounds[key];
-        if(value===undefined||!bounds)return null;
-        return <label key={key} className="grid gap-1">{key==='duration'?'Thời gian vào chữ (giây)':'Trễ từ (giây)'}
-          <Input key={`${entrance.id}:${value}`} type="number" step="any" min={bounds.min} max={bounds.max} defaultValue={value}
-            onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}}
-            onBlur={e=>{if(e.currentTarget.validity.valid&&e.currentTarget.value!==''&&Number(e.currentTarget.value)!==value)p.onEntranceParams({id:entrance.id,[key]:Number(e.currentTarget.value)},activeScope);}}/>
-        </label>;
-      })}
-      <label className="grid gap-1">{EFFECT_GROUP_LABELS.hook}<NativeSelect
-        value={activeScope==='project'?p.style.effects.hookEntrance?.id ?? 'default':hookValue}
-        onChange={e=>activeScope==='project'?p.onProjectHookEntrance(e.target.value):p.onLineHookEntrance(e.target.value)}>
-        {activeScope==='project'
-          ?<option value="default">Mặc định · Theo hiệu ứng vào câu</option>
-          :<><option value="inherit">Kế thừa project</option><option value="fallback">Tắt hiệu ứng riêng cho hook</option></>}
-        {listCategoryEffects('entrance').map(def=><option key={def.id} value={def.id}>{def.label}</option>)}
-      </NativeSelect></label>
-      <Button type="button" variant="outline" aria-pressed={p.emphasized} disabled={!p.emphasisWord} onClick={p.onEmphasis} className="h-auto min-h-[44px] whitespace-normal wrap-anywhere">
-        {p.emphasisWord?`${p.emphasized?'Bỏ nhấn':'Nhấn từ'}: ${p.emphasisWord}`:'Chọn từ trong mục Canh từng từ để nhấn'}
-      </Button>
-    </>}
     {webMatch && <p className="hint">Web Match dựng bằng bản web gốc trong iframe riêng. Các hiệu ứng V2 chỉ áp dụng khi quay lại chiến lược native.</p>}
     {p.resolved && p.resolved.diagnostics.length>0 && <ul className="m-0 grid list-none gap-1 p-0" aria-label="Chẩn đoán kiểu chữ">
       {p.resolved.diagnostics.map((d,i)=><li key={`${d.code}-${i}`} className="hint wrap-anywhere">{d.message}</li>)}
     </ul>}
-    <Button type="button" variant="outline" aria-pressed={p.hook===true} disabled={!p.lineLabel} onClick={p.onToggleHook} className="h-auto min-h-[44px] whitespace-normal">
-      {p.hook?'Bỏ dấu hook':'Đánh dấu hook'}
-    </Button>
-    <div className="mt-2 grid min-w-0 gap-2 border-t border-border pt-2">
+    {!webMatch && <>
+      <CollapsibleSection title="Kiểu chữ" defaultOpen data-section="typography" className="border-t border-border pt-1.5" triggerClassName="min-h-[44px]" contentClassName="grid min-w-0 gap-2 pt-2 pl-0">
+        <div className="grid min-w-0 grid-cols-2 gap-2">
+          <label className="grid gap-1">Font chữ<NativeSelect value={effective.typography.font} onChange={e=>p.onStyle({typography:{font:e.target.value as FontId}},activeScope)}>{FONT_IDS.map(font=><option key={font} value={font}>{font}</option>)}</NativeSelect></label>
+          <label className="grid gap-1">Cỡ chữ<Input key={effective.typography.size} type="number" step="0.05" min={STYLE_BOUNDS.size.min} max={STYLE_BOUNDS.size.max} defaultValue={effective.typography.size}
+            onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}} onBlur={e=>{if(e.currentTarget.validity.valid&&e.currentTarget.value!==''&&Number(e.currentTarget.value)!==effective.typography.size)p.onStyle({typography:{size:Number(e.currentTarget.value)}},activeScope);}}/></label>
+        </div>
+      </CollapsibleSection>
+      <CollapsibleSection title="Hiện diện" defaultOpen data-section="appearance" className="border-t border-border pt-1.5" triggerClassName="min-h-[44px]" contentClassName="grid min-w-0 gap-2 pt-2 pl-0">
+        <div className="grid min-w-0 grid-cols-2 gap-2">
+          {(['color','accent'] as const).map(key=><label key={key} className="grid gap-1">{key==='color'?'Màu chữ':'Màu nhấn'}
+            <Input key={effective.appearance[key]} type="color" defaultValue={effective.appearance[key]} className="min-h-9 p-1"
+              onBlur={e=>{if(e.currentTarget.value.toLowerCase()!==effective.appearance[key].toLowerCase())p.onStyle({appearance:{[key]:e.currentTarget.value}},activeScope);}}/></label>)}
+        </div>
+      </CollapsibleSection>
+      <CollapsibleSection title="Bố cục" defaultOpen data-section="layout" className="border-t border-border pt-1.5" triggerClassName="min-h-[44px]" contentClassName="grid min-w-0 gap-2 pt-2 pl-0">
+        <div className="grid min-w-0 grid-cols-2 gap-2">
+          <label className="grid gap-1">Vị trí<NativeSelect value={effective.layout.position} onChange={e=>p.onStyle({layout:{position:e.target.value==='bottom'?'bottom':'center'}},activeScope)}><option value="center">Giữa</option><option value="bottom">Dưới</option></NativeSelect></label>
+          <label className="grid gap-1">Căn chữ<NativeSelect value={effective.layout.align} onChange={e=>p.onStyle({layout:{align:e.target.value as ProjectStyle['layout']['align']}},activeScope)}><option value="left">Trái</option><option value="center">Giữa</option><option value="right">Phải</option></NativeSelect></label>
+        </div>
+      </CollapsibleSection>
+      <CollapsibleSection title="Sân khấu & hiệu ứng" defaultOpen data-section="effects" className="border-t border-border pt-1.5" triggerClassName="min-h-[44px]" contentClassName="grid min-w-0 gap-2 pt-2 pl-0">
+        <label className="grid gap-1">{EFFECT_CATEGORY_LABELS.stage}<NativeSelect value={p.style.stage.id} disabled={activeScope==='line'} onChange={e=>p.onStage(e.target.value)}>
+          {listCategoryEffects('stage').map(def=><option key={def.id} value={def.id}>{def.label}</option>)}
+        </NativeSelect></label>
+        {activeScope==='line' && <p className="hint">Sân khấu chỉ áp dụng cho toàn bộ project.</p>}
+        {(Object.keys(SLOT_LABELS) as LineEffectSlot[]).map(slot=><label key={slot} className="grid gap-1">{SLOT_LABELS[slot]}<NativeSelect
+          value={activeScope==='project'?p.style.effects[slot].id:overrideEffects?.[slot]?.id ?? 'inherit'}
+          onChange={e=>activeScope==='project'?p.onProjectEffect(slot,e.target.value):p.onLineEffect(slot,e.target.value)}>
+          {activeScope==='line' && <option value="inherit">Kế thừa project</option>}
+          {listCategoryEffects(slot).map(def=><option key={def.id} value={def.id}>{def.label}</option>)}
+        </NativeSelect></label>)}
+        {(['duration','stagger'] as const).map(key=>{
+          const value=(entrance as Partial<Record<typeof key,number>>)[key];
+          const bounds=entranceBounds[key];
+          if(value===undefined||!bounds)return null;
+          return <label key={key} className="grid gap-1">{key==='duration'?'Thời gian vào chữ (giây)':'Trễ từ (giây)'}
+            <Input key={`${entrance.id}:${value}`} type="number" step="any" min={bounds.min} max={bounds.max} defaultValue={value}
+              onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}}
+              onBlur={e=>{if(e.currentTarget.validity.valid&&e.currentTarget.value!==''&&Number(e.currentTarget.value)!==value)p.onEntranceParams({id:entrance.id,[key]:Number(e.currentTarget.value)},activeScope);}}/>
+          </label>;
+        })}
+        <label className="grid gap-1">{EFFECT_GROUP_LABELS.hook}<NativeSelect
+          value={activeScope==='project'?p.style.effects.hookEntrance?.id ?? 'default':hookValue}
+          onChange={e=>activeScope==='project'?p.onProjectHookEntrance(e.target.value):p.onLineHookEntrance(e.target.value)}>
+          {activeScope==='project'
+            ?<option value="default">Mặc định · Theo hiệu ứng vào câu</option>
+            :<><option value="inherit">Kế thừa project</option><option value="fallback">Tắt hiệu ứng riêng cho hook</option></>}
+          {listCategoryEffects('entrance').map(def=><option key={def.id} value={def.id}>{def.label}</option>)}
+        </NativeSelect></label>
+        <Button type="button" variant="outline" aria-pressed={p.emphasized} disabled={!p.emphasisWord} onClick={p.onEmphasis} className="h-auto min-h-[44px] whitespace-normal wrap-anywhere">
+          {p.emphasisWord?`${p.emphasized?'Bỏ nhấn':'Nhấn từ'}: ${p.emphasisWord}`:'Chọn từ trong mục Canh từng từ để nhấn'}
+        </Button>
+      </CollapsibleSection>
+    </>}
+    <CollapsibleSection title="Phân đoạn & đánh dấu" defaultOpen data-section="sections" className="border-t border-border pt-1.5" triggerClassName="min-h-[44px]" contentClassName="grid min-w-0 gap-2 pt-2 pl-0">
+      <Button type="button" variant="outline" aria-pressed={p.hook===true} disabled={!p.lineLabel} onClick={p.onToggleHook} className="h-auto min-h-[44px] whitespace-normal">
+        {p.hook?'Bỏ dấu hook':'Đánh dấu hook'}
+      </Button>
       <label className="flex min-h-[44px] cursor-pointer items-center gap-2"><Checkbox checked={p.showSections} onCheckedChange={checked=>p.onShowSections(checked===true)}/>Hiện thanh Verse/Chorus trong video</label>
       {p.showSections && <>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
@@ -152,6 +168,6 @@ export function EffectsPanelV2(p:Props) {
           </li>)}
         </ul>
       </>}
-    </div>
+    </CollapsibleSection>
   </section>;
 }
