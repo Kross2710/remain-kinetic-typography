@@ -5,6 +5,7 @@ import {
   rotatePerspectiveCorners, setPerspectiveCorner,
 } from '../perspective.mjs';
 import type {PerspectiveCornerIndex, PerspectiveCorners, PerspectivePoint} from '../perspective.mjs';
+import './preview-lyric.css';
 
 export type PerspectiveEditorProps = {
   /** Committed corners only. Key the editor by clip ID when switching clips. */
@@ -15,6 +16,8 @@ export type PerspectiveEditorProps = {
   onCommit: (corners: PerspectiveCorners) => void;
   /** True while the pointer requests an invalid quad, false when it recovers or ends. */
   onInvalid?: (invalid: boolean) => void;
+  /** Keep the center move control keyboard-accessible without covering the lyric pointer target. */
+  focusOnlyMove?: boolean;
 };
 
 type Handle = 'move' | 'rotate' | PerspectiveCornerIndex;
@@ -68,7 +71,7 @@ function clearPreview(gesture: Gesture) {
 }
 
 /** Mount inside an untransformed, position:relative parent sized to the visible preview. */
-export function PerspectiveEditor({corners, onChange, onCommit, onInvalid}: PerspectiveEditorProps) {
+export function PerspectiveEditor({corners, onChange, onCommit, onInvalid, focusOnlyMove=false}: PerspectiveEditorProps) {
   const root = useRef<HTMLDivElement>(null);
   const active = useRef<Gesture | null>(null);
   const [preview, setPreview] = useState<PerspectiveCorners | null>(null);
@@ -155,15 +158,19 @@ export function PerspectiveEditor({corners, onChange, onCommit, onInvalid}: Pers
   const mid = centerOf(shown);
   const top = {x: shown[0].x / 2 + shown[1].x / 2, y: shown[0].y / 2 + shown[1].y / 2};
   const rotate = {x: mid.x / 2 + top.x / 2, y: mid.y / 2 + top.y / 2};
-  const accent = invalid ? '#fb7185' : '#67e8f9';
+  // Meaningful-state colors only: rose marks an invalid corner set, ink marks
+  // the normal handles (Phase 3 monochrome system; no decorative cyan).
+  const accent = invalid ? 'var(--destructive)' : 'var(--ink)';
   const drawHandle = (handle: Handle, point: PerspectivePoint, label: string, symbol?: string) =>
     <button key={handle} type="button" aria-label={label} title={label}
+      className={focusOnlyMove && handle === 'move' ? 'studio-preview-move-keyboard' : undefined}
       aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
-      style={{...handleStyle, left: `${100 * point.x}%`, top: `${100 * point.y}%`, cursor: handle === 'rotate' ? 'grab' : 'move'}}
+      style={{...handleStyle, left: `${100 * point.x}%`, top: `${100 * point.y}%`, cursor: handle === 'rotate' ? 'grab' : 'move',
+        pointerEvents: focusOnlyMove && handle === 'move' ? 'none' : 'auto'}}
       onPointerDown={event => start(event, handle)} onKeyDown={event => keyDown(event, handle)}>
       <span aria-hidden="true" style={{width: symbol ? 24 : 12, height: symbol ? 24 : 12,
         color: accent, border: `2px solid ${accent}`, borderRadius: symbol ? '50%' : 2, boxSizing: 'border-box',
-        background: '#101018', display: 'grid', placeItems: 'center', font: '14px/1 sans-serif', pointerEvents: 'none'}}>{symbol}</span>
+        background: 'var(--well)', display: 'grid', placeItems: 'center', font: '14px/1 sans-serif', pointerEvents: 'none'}}>{symbol}</span>
     </button>;
 
   return <div ref={root} role="group" aria-label="Chỉnh phối cảnh video" onClick={event => event.stopPropagation()}

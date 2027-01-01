@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const scratch=await mkdtemp(join(tmpdir(),'remain-effects-'));
 let browser;
@@ -15,10 +16,12 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(process.env.STUDIO_TEST_URL ?? 'http://127.0.0.1:4317');
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  await waitBootstrap(page,'ready');
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await openTab('Hiệu ứng');
   const effects=page.getByRole('region',{name:'Hiệu ứng chữ'});
-  const preset=effects.getByLabel('Preset chữ');
+  const preset=effects.getByLabel('Mẫu kiểu chữ');
   const scope=effects.getByLabel('Phạm vi hiệu ứng');
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const lyrics=page.locator('[data-lyric-preset]');
@@ -27,9 +30,9 @@ try {
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'whisper');
   await preset.selectOption('classic');
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'classic');
-  await preset.selectOption('aurora');
+  // V2 has no line-scope template: the line override below is the font only,
+  // and the project template switches to aurora once the override is verified.
   await scope.selectOption('line');
-  await preset.selectOption('classic');
   await effects.getByLabel('Font chữ').selectOption('mono');
   await openTab('Canh từ');
   await page.locator('.words button').first().click();
@@ -40,6 +43,11 @@ try {
   await effects.getByLabel('Font chữ').selectOption('sans');
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'classic');
   assert.match(await lyrics.evaluate(el=>el.style.fontFamily),/Courier/);
+  await preset.selectOption('aurora');
+  assert.equal(await lyrics.getAttribute('data-lyric-preset'),'aurora');
+  // V2 template switches reset slots atomically (aurora defaults to serif);
+  // re-set the project-scope font so the saved state keeps sans on aurora.
+  await effects.getByLabel('Font chữ').selectOption('sans');
   await effects.getByLabel('Hiện thanh Verse/Chorus trong video').check();
   await slider.fill('0');
   await effects.getByRole('button',{name:'Thêm đoạn tại playhead'}).click();
@@ -86,9 +94,10 @@ try {
   await (await saved).saveAs(path);
   const project=JSON.parse(await readFile(path,'utf8'));
   assert.deepEqual(project.sections,[{start:0,kind:'verse'},{start:5,kind:'chorus'},{start:221/30,kind:'pre-chorus'}]);
-  assert.equal(project.cues[0].effect.font,'mono');
+  assert.equal(project.cues[0].styleOverride.typography.font,'mono');
   assert.equal(project.cues[0].words[0].emphasis,true);
-  assert.equal(project.effect.font,'sans');
+  assert.equal(project.style.typography.font,'sans');
+  assert.equal(project.style.templateId,'aurora');
   await openTab('Hiệu ứng');
   await preset.selectOption('classic');
   await openTab('Project');
@@ -99,24 +108,41 @@ try {
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'aurora');
   await page.setViewportSize({width:320,height:840});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  await scope.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await preset.evaluate(el=>el===document.activeElement),true);
+  assert.ok((await preset.boundingBox()).height>=44,'The preset control keeps a mobile touch target');
+  await preset.selectOption('whisper');
+  assert.equal(await preset.inputValue(),'whisper');
+  await preset.selectOption('aurora');
+  assert.equal(await preset.inputValue(),'aurora');
+  const showSections=effects.getByRole('checkbox',{name:'Hiện thanh Verse/Chorus trong video'});
+  await showSections.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await showSections.isChecked(),false);
+  await overlay.waitFor({state:'detached'});
+  await page.keyboard.press('Space');
+  assert.equal(await showSections.isChecked(),true);
   if (!process.env.STUDIO_PREVIEW_ONLY) {
-    await page.getByLabel('Phạm vi xuất').selectOption('range');
+    await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+    await exportDialog.getByLabel('Phạm vi xuất').selectOption('range');
     await page.getByLabel('Bắt đầu (giây)').fill('4.5');
     await page.getByLabel('Kết thúc (giây)').fill('8.5');
     const exported=page.waitForEvent('download',{timeout:90000});
-    await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    await exportDialog.getByRole('button',{name:'Xuất MP4',exact:true}).click();
     const mp4=process.env.STUDIO_EFFECTS_MP4 ?? join(scratch,'chorus.mp4');
     await (await exported).saveAs(mp4);
     const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=codec_name,nb_frames','-of','json',mp4],{encoding:'utf8'}));
     assert.deepEqual(probe.streams.map(({codec_name,nb_frames})=>({codec_name,nb_frames})),[{codec_name:'h264',nb_frames:'120'}]);
     const crop=(t,region)=>execFileSync('ffmpeg',['-v','error','-ss',t,'-i',mp4,'-vf',`crop=${region},format=rgb24`,'-frames:v','1','-f','rawvideo','-']);
     // Sample the same point in the top rail before and after the boundary.
-    const cool=crop('0.3','2:2:100:0');
-    const warm=crop('1.3','2:2:100:0');
+    const cool=crop('0.3','2:2:740:0');
+    const warm=crop('1.3','2:2:740:0');
     assert.ok(cool[2]>cool[0] && warm[0]>warm[2],`Expected cooler Verse and warmer Chorus rail: ${[...cool.subarray(0,3)]} -> ${[...warm.subarray(0,3)]}`);
-    const label=crop('1.3','240:32:20:12');
+    const label=crop('1.3','210:32:670:8');
     assert.ok(label.some((r,i)=>i%3===0 && r>140 && label[i+1]>140 && label[i+2]>140),'Expected section label pixels in the exported header');
-    const preChorusLabel=crop('3.7','240:32:20:12');
+    const preChorusLabel=crop('3.7','210:32:670:8');
     assert.notDeepEqual(preChorusLabel,label,'Expected the Pre-Chorus label to replace Chorus in the MP4');
     assert.ok(preChorusLabel.some((r,i)=>i%3===0 && r>140 && preChorusLabel[i+1]>140 && preChorusLabel[i+2]>140),'Expected visible Pre-Chorus label pixels');
   }

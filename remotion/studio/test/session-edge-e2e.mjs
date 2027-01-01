@@ -38,9 +38,12 @@ try {
   page = await browser.newPage({viewport: {width: 1440, height: 900}, acceptDownloads: true});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  const openTab = name => page.getByRole('tab', {name, exact: true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab', {name, exact: true}).click();
   const slider = page.getByRole('slider', {name: 'Vị trí timeline'});
   const exportButton = page.getByRole('button', {name: 'Xuất MP4', exact: true});
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  const submitExport=exportDialog.getByRole('button',{name:'Xuất MP4',exact:true});
   const cancelButton = page.getByRole('button', {name: 'Huỷ render', exact: true});
   const stripWidth = () => page.locator('.timeline-viewport .track-strip').evaluate(el => el.getBoundingClientRect().width);
   const footer = () => page.locator('footer div[role="status"], footer div[role="alert"]').innerText();
@@ -74,7 +77,7 @@ try {
   // ---- 2. markers outside the preview survive the session -------------------
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('dai.mp3', {exact: true}).waitFor();
+  await page.locator('.inspector .filename').getByText('dai.mp3', {exact: true}).waitFor();
   assert.equal(await slider.getAttribute('max'), '959', 'the 32s track must set the timeline length');
   await openTab('Hiệu ứng');
   await page.getByText('Hiện thanh Verse/Chorus trong video').click();
@@ -86,7 +89,7 @@ try {
   await page.waitForTimeout(900);
   // Removing the long track shrinks the preview below the marker the user placed.
   await openTab('Media');
-  await page.getByRole('button', {name: 'Gỡ nhạc', exact: true}).click();
+  await page.locator('.inspector').getByRole('button', {name: 'Gỡ nhạc', exact: true}).click();
   assert.equal(await slider.getAttribute('max'), '899', 'the timeline must fall back to the demo length');
   await page.waitForTimeout(900);
   await page.reload();
@@ -98,9 +101,9 @@ try {
   // ---- 3. cancel works on a job re-attached after a reload ------------------
   const noDownload = page.waitForEvent('download', {timeout: 5_000}).then(() => 'downloaded', () => 'none');
   await exportButton.click();
+  await submitExport.click();
   await page.locator('.render-progress').waitFor({timeout: 30_000});
   await page.reload();
-  await exportButton.waitFor();
   await page.locator('.render-progress').waitFor({timeout: 30_000});
   await cancelButton.click();
   await page.locator('.render-progress').waitFor({state: 'detached', timeout: 20_000});
@@ -114,10 +117,11 @@ try {
     await route.fulfill({status: 202, contentType: 'application/json', body: JSON.stringify({jobId: 'held'})}).catch(() => {});
   });
   await exportButton.click();
-  await cancelButton.waitFor();
-  await cancelButton.click();
-  await page.locator('.render-progress').waitFor({state: 'detached', timeout: 20_000});
-  assert.match(await footer(), /Đã huỷ trước khi render bắt đầu/, 'an upload-only export must be cancellable');
+  await submitExport.click();
+  await exportDialog.getByRole('button',{name:'Huỷ tải lên'}).click();
+  assert.match(await exportDialog.getByRole('alert').innerText(), /Đã huỷ trước khi render bắt đầu/);
+  assert.equal(await submitExport.isEnabled(),true);
+  await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   await exportButton.waitFor();
   await page.unroute('**/api/render');
 

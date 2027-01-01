@@ -21,10 +21,11 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);
   await page.getByRole('heading',{name:'Remain Studio'}).waitFor();
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('own-audio.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('own-audio.mp3',{exact:true}).waitFor();
   await openTab('Lời');
   await page.locator('#lyrics').fill('[00:00.00]Một hai ba bốn\n[00:03.00]Chữ chuyển động\n[00:25.00]Hẹn gặp lại');
   await page.getByRole('button',{name:'Áp dụng lời'}).click();
@@ -58,15 +59,15 @@ try {
   execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=330:duration=2','-y',shorter]);
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(shorter);
-  await page.locator('.filename').getByText('short-track.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('short-track.mp3',{exact:true}).waitFor();
   assert.equal(await page.locator('#cue-picker option').count(),3);
-  assert.equal(await page.locator('.track button').count(),1);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(),1);
   await openTab('Canh từ');
   await page.getByRole('button',{name:'hai 0.70s'}).waitFor();
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('own-audio.mp3',{exact:true}).waitFor();
-  assert.equal(await page.locator('.track button').count(),3);
+  await page.locator('.inspector .filename').getByText('own-audio.mp3',{exact:true}).waitFor();
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(),3);
   await openTab('Canh từ');
   await page.getByRole('button',{name:'hai 0.70s'}).waitFor();
   // The next word was estimated at 10.33s; marking the first at 12s should still work.
@@ -138,7 +139,7 @@ try {
 
   // Timeline zoom: the cue blocks are placed by time * pxPerSec, so the scale
   // has to show up in their measured width, and Fit must find the original.
-  const cueBlock = page.locator('.track button').first();
+  const cueBlock = page.locator('.lyric-track button[data-cue-index]').first();
   const fitted = (await cueBlock.boundingBox()).width;
   await page.getByRole('button', {name: 'Phóng to timeline'}).click();
   assert.ok((await cueBlock.boundingBox()).width > fitted * 1.3, 'Zooming in must widen the cue blocks');
@@ -159,11 +160,11 @@ try {
   await openTab('Lời');
   await lyrics.fill('[00:00.00]Một dòng mới');
   await page.getByRole('button', {name: 'Áp dụng lời'}).click();
-  assert.equal(await page.locator('.track button').count(), 1);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(), 1);
   await openTab('Project');
   await page.locator('#project-file').setInputFiles(savedPath);
   await page.getByText('Đã nạp project.json').waitFor({timeout: 5000});
-  assert.equal(await page.locator('.track button').count(), 3);
+  assert.equal(await page.locator('.lyric-track button[data-cue-index]').count(), 3);
   await openTab('Canh từ');
   await page.getByRole('button', {name: 'hai 0.70s'}).waitFor({timeout: 3000});
   await openTab('Lời');
@@ -175,12 +176,13 @@ try {
     const download = page.waitForEvent('download',{timeout:240_000});
     const response = page.waitForResponse(r=>new URL(r.url()).pathname==='/api/render' && r.request().method()==='POST',{timeout:240_000});
     await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+    await page.getByRole('dialog',{name:'Thiết lập xuất video'}).getByRole('button',{name:'Xuất MP4',exact:true}).click();
     const result = await response;
     if(!result.ok()) throw Error(`Export HTTP ${result.status()}: ${await result.text()}`);
     await (await download).saveAs(output);
     const meta=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',output],{encoding:'utf8'}));
     const video=meta.streams.find(s=>s.codec_type==='video');
-    assert.deepEqual([video.codec_name,video.width,video.height,video.r_frame_rate,video.nb_frames],['h264',720,1280,'30/1','900']);
+    assert.deepEqual([video.codec_name,video.width,video.height,video.r_frame_rate,video.nb_frames],['h264',1920,1080,'30/1','900']);
     assert.ok(meta.streams.some(s=>s.codec_type==='audio' && s.codec_name==='aac'));
     assert.ok(Math.abs(Number(meta.format.duration)-30)<.1);
     const meter = spawnSync('ffmpeg',['-hide_banner','-i',output,'-map','0:a:0','-af','volumedetect','-f','null','-'],{encoding:'utf8'});

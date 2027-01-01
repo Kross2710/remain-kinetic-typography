@@ -60,10 +60,10 @@ async function checkExport(project) {
     await writeFile(output,Buffer.from(await file.arrayBuffer()));
     const ffprobe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',output]));
     const video=ffprobe.streams.find(stream=>stream.codec_type==='video');
-    assert.deepEqual([video.codec_name,video.width,video.height,Number(video.nb_frames)],['h264',1280,720,endFrame-startFrame]);
+    assert.deepEqual([video.codec_name,video.width,video.height,Number(video.nb_frames)],['h264',1920,1080,endFrame-startFrame]);
 
-    const rgb=ffmpeg('-i',output,'-vf','crop=1280:300:0:0,format=gray','-an','-f','rawvideo','-');
-    const area=1280*300;
+    const rgb=ffmpeg('-i',output,'-vf','crop=1920:450:0:0,format=gray','-an','-f','rawvideo','-');
+    const area=1920*450;
     assert.equal(rgb.length,area*(endFrame-startFrame));
     // Mid-entry Aurora alpha keeps the glyphs below 100. The dark backdrop is below 5.
     const bright=frame=>rgb.subarray((frame-startFrame)*area,(frame-startFrame+1)*area).reduce((n,value)=>n+(value>25?1:0),0);

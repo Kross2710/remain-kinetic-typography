@@ -23,9 +23,12 @@ try {
   const page=await browser.newPage({viewport:{width:1440,height:900},acceptDownloads:true});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  const openTab=name=>page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const exportButton=page.getByRole('button',{name:'Xuất MP4',exact:true});
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  const submitExport=exportDialog.getByRole('button',{name:'Xuất MP4',exact:true});
   const savedLabel=()=>page.getByRole('tabpanel').getByText(/^đã tự lưu lúc /).count();
 
   await page.goto(base);
@@ -34,9 +37,9 @@ try {
   // A fresh browser must start without media, otherwise this test proves nothing.
   assert.equal(await page.locator('.filename').count(),0,'a fresh Studio must not restore media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('dai.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('dai.mp3',{exact:true}).waitFor();
   await page.locator('#video-file').setInputFiles(video);
-  await page.locator('.filename').getByText('nen.mp4',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('nen.mp4',{exact:true}).waitFor();
   assert.equal(await slider.getAttribute('max'),'959');
 
   await openTab('Lời');
@@ -53,9 +56,11 @@ try {
   const afterMark=await sync.getByText(/^Sắp chấm: /).innerText();
   assert.notEqual(afterMark,beforeMark,'tapping must move to the next word');
 
-  await page.getByLabel('Phạm vi xuất').selectOption('range');
+  await exportButton.click();
+  await exportDialog.getByLabel('Phạm vi xuất').selectOption('range');
   await page.getByLabel('Bắt đầu (giây)').fill('3');
   await page.getByLabel('Kết thúc (giây)').fill('5');
+  await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   await openTab('Project');
   await page.getByText(/^đã tự lưu lúc /).waitFor({timeout:10_000});
   // The autosave is debounced: reload only after the last edit has landed.
@@ -65,8 +70,8 @@ try {
   await exportButton.waitFor();
 
   await openTab('Media');
-  await page.locator('.filename').getByText('dai.mp3',{exact:true}).waitFor({timeout:10_000});
-  await page.locator('.filename').getByText('nen.mp4',{exact:true}).waitFor({timeout:10_000});
+  await page.locator('.inspector .filename').getByText('dai.mp3',{exact:true}).waitFor({timeout:10_000});
+  await page.locator('.inspector .filename').getByText('nen.mp4',{exact:true}).waitFor({timeout:10_000});
   assert.equal(await page.locator('.stage video').count(),1,'the restored video must play in the preview');
   assert.equal(await slider.getAttribute('max'),'959','the restored media must restore the timeline length');
 
@@ -77,14 +82,17 @@ try {
   await openTab('Canh từ');
   assert.equal(await sync.getByText(/^Sắp chấm: /).innerText(),afterMark,'the tapped word mark must come back');
 
-  assert.equal(await page.getByLabel('Phạm vi xuất').inputValue(),'range');
+  await exportButton.click();
+  assert.equal(await exportDialog.getByLabel('Phạm vi xuất').inputValue(),'range');
   assert.equal(await page.getByLabel('Bắt đầu (giây)').inputValue(),'3');
   assert.equal(await page.getByLabel('Kết thúc (giây)').inputValue(),'5');
+  await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   await openTab('Project');
   assert.equal(await savedLabel(),1,'the restored session must report itself');
 
   const segmentDownload=page.waitForEvent('download',{timeout:360_000});
   await exportButton.click();
+  await submitExport.click();
   await page.locator('.render-progress').waitFor({timeout:30_000});
   const segment=join(scratch,'segment.mp4');
   await (await segmentDownload).saveAs(segment);
@@ -93,18 +101,18 @@ try {
   assert.ok(streams.some(s=>s.codec_type==='audio'),'the restored audio blob must still be usable');
 
   // A render that is running when the page goes away must come back as a job.
+  await exportButton.click();
   await page.getByLabel('Phạm vi xuất').selectOption('range');
   await page.getByLabel('Bắt đầu (giây)').fill('0');
   await page.getByLabel('Kết thúc (giây)').fill('4');
   // Let the autosave land first: the resumed render must use the saved range.
   await page.waitForTimeout(900);
   const resumedDownload=page.waitForEvent('download',{timeout:360_000});
-  await exportButton.click();
+  await submitExport.click();
   await page.locator('.render-progress').waitFor({timeout:30_000});
   await page.reload();
-  await exportButton.waitFor();
   await page.locator('.render-progress').waitFor({timeout:30_000});
-  const bar=await page.locator('.render-progress progress').getAttribute('value');
+  const bar=await page.getByRole('progressbar',{name:'Tiến độ xuất video'}).getAttribute('aria-valuenow');
   assert.ok(Number(bar)>0,`the re-attached bar must show progress, got ${bar}`);
   const resumed=join(scratch,'resumed.mp4');
   await (await resumedDownload).saveAs(resumed);
@@ -114,7 +122,7 @@ try {
   // Starting over must clear the browser session, not just the screen.
   await openTab('Project');
   await page.getByRole('button',{name:'Bắt đầu lại',exact:true}).click();
-  await page.locator('.filename').getByText('dai.mp3',{exact:true}).waitFor({state:'detached',timeout:10_000});
+  await page.locator('.inspector .filename').getByText('dai.mp3',{exact:true}).waitFor({state:'detached',timeout:10_000});
   await page.reload();
   await exportButton.waitFor();
   await openTab('Media');

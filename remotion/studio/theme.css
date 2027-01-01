@@ -7,24 +7,35 @@
 @source "./App.tsx";
 @source "./components";
 
+/* Semantic tokens for the V2 dark monochrome design system.
+   This :root block is intentionally UNLAYERED: unlayered custom-property
+   definitions win the cascade over the layered foundation in studio.css, so
+   the semantic names below always resolve to the approved palette.
+   Foundation primitives (--workspace/--panel/--control/--hover/--well/--line/
+   --input-line/--ink/--muted/--subtle/--accent) live in studio.css. Note:
+   studio.css keeps --accent as the monochrome timeline indicator (playhead,
+   waveform, trim handles); the Tailwind `accent` utility instead maps to the
+   --hover surface (shadcn hover semantics) in @theme inline below. */
 :root {
-  --background: #171216;
+  --background: var(--workspace);
   --foreground: var(--ink);
   --card: var(--panel);
   --card-foreground: var(--ink);
   --popover: var(--panel);
   --popover-foreground: var(--ink);
-  --primary: var(--accent);
-  --primary-foreground: #251603;
-  --secondary: #2b2228;
+  --primary: var(--ink);
+  --primary-foreground: var(--workspace);
+  --secondary: var(--control);
   --secondary-foreground: var(--ink);
   --muted-foreground: var(--muted);
-  --accent-foreground: #251603;
-  --destructive: #ff8e82;
+  --accent-foreground: var(--ink);
+  --destructive: #f87171;
+  --destructive-foreground: var(--workspace);
+  --success: #6ee7b7;
   --border: var(--line);
-  --input: #54444c;
-  --ring: var(--accent);
-  --radius: 5px;
+  --input: var(--input-line);
+  --ring: #e4e4e7;
+  --radius: 6px;
 }
 
 @theme inline {
@@ -40,12 +51,17 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--panel);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
+  --color-accent: var(--hover);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-control: var(--control);
+  --color-hover: var(--hover);
+  --color-well: var(--well);
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 2px);

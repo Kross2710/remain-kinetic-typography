@@ -1,4 +1,4 @@
-import type {Project} from './project.mjs';
+import type {SceneProject} from './Scene';
 import {SECTION_LABELS,type SectionKind} from './effects.mjs';
 
 type WebAssets=Record<'css'|'gsap'|'sections'|'aurora'|'clock'|'animations'|'timings'|'parser'|'lyrics'|'words'|'emphasis'|'app',string>;
@@ -64,7 +64,7 @@ function firstFrame(start:number,fps:number){
   return n/fps>=start?n:n+1;
 }
 
-export async function bootWebMatch(win:Window,project:Project,fps:number,hasVideo:boolean) {
+export async function bootWebMatch(win:Window,project:SceneProject,fps:number,hasVideo:boolean) {
   const doc=win.document;
   const kt=(win as Window & {KT?:WebSite}).KT;
   if(!kt?.anim||!kt.getWordTimings||!kt.sectionAt)throw Error('Không tải được player Web Match trong Studio.');

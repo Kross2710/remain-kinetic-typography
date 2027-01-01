@@ -3,6 +3,23 @@
 const clamp=value=>Math.max(0,Math.min(1,value));
 const out=(value,power)=>1-(1-clamp(value))**power;
 const mix=(from,to,p)=>p===1?to:from+(to-from)*p;
+const smoothstep=(x)=>{const p=Math.max(0,Math.min(1,x));return p*p*(3-2*p);};
+// Hold drift: a subtle upward float once the entry has settled, so a static
+// line stays "alive" during a long hold. In em, saturating after several
+// seconds. Frame-derived only, so seeking cannot accumulate it.
+export function holdDrift(offset, entryEnd, amount = -.18) {
+  if (offset <= entryEnd) return 0;
+  return amount * smoothstep((offset - entryEnd) / 6);
+}
+
+// Anchor the hold drift to when the line's entry has settled. A shared entry or
+// ink defines its own end; otherwise fall back to the base preset's default
+// entry (entry duration + stagger for every word after the first) so the float
+// never starts while words are still entering.
+export function lineDrift(elapsed, entryEnd, effect, wordCount) {
+  const anchor = entryEnd ?? (effect.entry + Math.max(0, wordCount - 1) * effect.stagger);
+  return holdDrift(elapsed, anchor);
+}
 
 export function webEntry(age){
   const p=out(age/1.25,3);

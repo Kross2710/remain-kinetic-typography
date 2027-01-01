@@ -1,6 +1,7 @@
 import {validateEffect,validateMotion,validateSections} from './effects.mjs';
 import {isValidPerspectiveCorners} from './perspective.mjs';
 import {validateVideoTrack, videoTrackFrames} from './video-track.mjs';
+import {validateBackgroundEffects} from './background-effects.mjs';
 
 export const FPS = 30;
 export const DEMO_SECONDS = 30;
@@ -48,7 +49,8 @@ export function importLyrics(source, duration, limit = duration) {
 
 // Derive the renderable range without changing the editable timings.
 export function clipCues(cues, duration) {
-  return cues.filter(c=>c.start<duration).map(c=>({...c,words:c.words.map(w=>w.start<duration?w:{...w,start:Math.max(c.start,duration-1e-9)})}));
+  return cues.filter(c=>c.timing ? c.attachment || c.timing.startFrame < duration*FPS : c.start < duration)
+    .map(c=>c.timing ? c : {...c,words:c.words.map(w=>w.start<duration?w:{...w,start:Math.max(c.start,duration-1e-9)})});
 }
 
 export function setWordStart(cues, line, word, start, duration) {
@@ -112,6 +114,17 @@ export function timelineLength(audioSeconds, videoSeconds) {
   return Math.floor((Math.max(audioSeconds ?? 0, videoSeconds ?? 0) || DEMO_SECONDS) * FPS + 1e-6);
 }
 
+/**
+ * Derive legacy timeline length without shrinking below a retained attachment
+ * when another source requires relinking.
+ */
+export function legacyTimelineLength({audioSeconds = null, videoSeconds = null, missingMedia = false, storedLength = null}) {
+  const hasAttached = audioSeconds != null || videoSeconds != null;
+  const attached = hasAttached ? timelineLength(audioSeconds, videoSeconds) : 0;
+  if (missingMedia && storedLength != null) return Math.max(storedLength, attached);
+  return timelineLength(audioSeconds, videoSeconds);
+}
+
 function validateRange(range, length) {
   if (!range || !Number.isInteger(range.startFrame) || !Number.isInteger(range.endFrame) || range.startFrame < 0 || range.endFrame > length || range.startFrame >= range.endFrame) {
     throw Error('Mốc bắt đầu phải trước mốc kết thúc và cả hai phải nằm trong timeline.');
@@ -147,13 +160,23 @@ function validateCueAttachment(attachment, start, clipIds) {
   return {end, segments:clean};
 }
 
+function validateCueTiming(timing) {
+  const {startFrame,endFrame,offsetFrames} = timing ?? {};
+  if (!Number.isSafeInteger(startFrame) || !Number.isSafeInteger(endFrame) || !Number.isSafeInteger(offsetFrames) ||
+      startFrame < 0 || startFrame >= endFrame || endFrame > MAX_SECONDS*FPS || Math.abs(offsetFrames) > MAX_SECONDS*FPS) {
+    throw Error('Mốc khung hình của khối lời không hợp lệ.');
+  }
+  return {startFrame,endFrame,offsetFrames};
+}
+
 export function validateProject(p) {
   if (!p || !((p.width===720 && p.height===1280) || (p.width===1280 && p.height===720)) || !Number.isInteger(p.durationInFrames) || p.durationInFrames < 1 || p.durationInFrames > MAX_SECONDS*FPS || !Array.isArray(p.cues) || p.cues.length > 1000) throw Error('Project không hợp lệ (tối đa 2 giờ, 1000 dòng).');
   const videoTrack = p.videoTrack === undefined ? undefined : validateVideoTrack(p.videoTrack);
   if (videoTrack && videoTrackFrames(videoTrack) > p.durationInFrames) throw Error('Track video dài hơn thời lượng project.');
   const clipIds = new Set(videoTrack?.map(clip => clip.id));
-  // Video edits can shorten the composition without changing stored song coordinates.
-  const cueLimit = videoTrack === undefined ? p.durationInFrames / FPS : MAX_SECONDS;
+  // Track edits or explicit windows can shorten what's visible without changing the karaoke clock.
+  const preservesClock = videoTrack !== undefined || p.cues.some(c => c?.timing !== undefined);
+  const cueLimit = preservesClock ? MAX_SECONDS : p.durationInFrames / FPS;
   const cues = p.cues.map((c,i) => {
     if (!c || typeof c.text !== 'string' || !c.text.trim() || c.text.length > 90 || !Number.isFinite(c.start) || c.start < 0 || c.start >= cueLimit || (i > 0 && !(p.cues[i-1]?.start < c.start)) || !Array.isArray(c.words)) throw Error('Dòng chưa hợp lệ: tối đa 90 ký tự, các mốc dòng phải tăng dần.');
     const tokens = parts(c.text);
@@ -164,13 +187,15 @@ export function validateProject(p) {
     if(c.hook!==undefined && typeof c.hook!=='boolean') throw Error('Dấu hook không hợp lệ.');
     const perspective = c.perspective === undefined ? {} : {perspective:validateCuePerspective(c.perspective)};
     const attachment = c.attachment === undefined ? {} : {attachment:validateCueAttachment(c.attachment,c.start,clipIds)};
-    return {text:tokens.join(' '),start:c.start,...perspective,...attachment,...(c.motion===undefined?{}:{motion:validateMotion(c.motion,'line')}),...(c.hook===true?{hook:true}:{}),...(c.effect===undefined?{}:{effect:validateEffect(c.effect)}),words:c.words.map((w,j) => {
+    const timing = c.timing === undefined ? {} : {timing:validateCueTiming(c.timing)};
+    return {text:tokens.join(' '),start:c.start,...perspective,...attachment,...timing,...(c.motion===undefined?{}:{motion:validateMotion(c.motion,'line')}),...(c.hook===true?{hook:true}:{}),...(c.effect===undefined?{}:{effect:validateEffect(c.effect)}),words:c.words.map((w,j) => {
       if (w?.text !== tokens[j] || !Number.isFinite(w.start) || w.start < c.start || (j > 0 && w.start < c.words[j-1]?.start) || w.start >= end) throw Error('Mốc từ không đúng thứ tự hoặc nằm ngoài dòng.');
       return {text:w.text,start:w.start,...(w.emphasis===true?{emphasis:true}:{})};
     })};
   });
   const clean={width:p.width,height:p.height,durationInFrames:p.durationInFrames,cues};
   if (videoTrack !== undefined) clean.videoTrack = videoTrack;
+  if (p.backgroundEffects !== undefined) clean.backgroundEffects = validateBackgroundEffects(p.backgroundEffects, MAX_SECONDS * FPS);
   if (p.videoDurationInFrames !== undefined) {
     if (!Number.isInteger(p.videoDurationInFrames) || p.videoDurationInFrames<1 || p.videoDurationInFrames>p.durationInFrames) throw Error('Thời lượng lớp video không hợp lệ.');
     clean.videoDurationInFrames=p.videoDurationInFrames;

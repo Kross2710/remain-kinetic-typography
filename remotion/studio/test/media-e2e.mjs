@@ -21,23 +21,34 @@ try {
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   const exportButton=page.getByRole('button',{name:'Xuất MP4',exact:true});
   assert.equal(await exportButton.getAttribute('data-slot'),'button');
   assert.equal(await page.locator('#lyrics').getAttribute('data-slot'),'textarea');
   assert.equal(await page.locator('#video-file').getAttribute('data-slot'),'input');
+  // Phase 4 structural update: at ≥781px the workspace is the resizable panel
+  // shell (flex + nested [data-group] panels), not the old two-column grid, so
+  // the computed-grid assertion is replaced by panel-group presence plus
+  // full-width Timeline geometry. Behavioral coverage (overflow, ≤780px
+  // single-column stacked layout below) is unchanged.
   const workspace=page.locator('.workspace');
-  assert.equal(await workspace.evaluate(el=>getComputedStyle(el).display),'grid');
-  assert.equal(await workspace.evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),2);
+  assert.equal(await workspace.locator('[data-group]').count(),2,'Desktop workspace uses the two nested resizable panel groups');
+  const workspaceBox=await workspace.boundingBox();
+  const timelineBox=await page.locator('.timeline').boundingBox();
+  assert.ok(Math.abs(timelineBox.width-workspaceBox.width)<=1,'The Timeline panel spans the full workspace width');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow at 1440px');
   assert.equal(await page.getByLabel('Mốc đầu dòng (giây)').evaluate(el=>getComputedStyle(el.parentElement).display),'flex');
-  assert.equal(await exportButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(240, 177, 92)');
+  // Phase 3 design system: the primary action is the white --primary surface
+  // (#F4F4F5 = --ink) with dark text, replacing the retired warm amber accent.
+  assert.equal(await exportButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(244, 244, 245)');
   await openTab('Media');
   await page.locator('#audio-file').setInputFiles(audio);
-  await page.locator('.filename').getByText('long-track.mp3',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('long-track.mp3',{exact:true}).waitFor();
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   assert.equal(await slider.getAttribute('max'),'959','Audio longer than 30 seconds must set the timeline length');
   await page.locator('#video-file').setInputFiles(video,{timeout:3500});
-  await page.locator('.filename').getByText('background.mp4',{exact:true}).waitFor();
+  await page.locator('.inspector .filename').getByText('background.mp4',{exact:true}).waitFor();
   await page.locator('.stage video').waitFor();
   assert.equal(await page.locator('.stage video').evaluate(el=>el.muted),true,'External audio replaces the video soundtrack');
   assert.equal(await slider.getAttribute('max'),'959');
@@ -89,22 +100,26 @@ try {
     await page.screenshot({path:process.env.STUDIO_SYNC_MOBILE_SCREENSHOT});
     await page.setViewportSize({width:1440,height:900});
   }
-  await page.getByLabel('Phạm vi xuất').selectOption('range');
+  await exportButton.click();
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  const submitExport=exportDialog.getByRole('button',{name:'Xuất MP4',exact:true});
+  await exportDialog.getByLabel('Phạm vi xuất').selectOption('range');
   await page.getByLabel('Bắt đầu (giây)').fill('3');
   await page.getByLabel('Kết thúc (giây)').fill('5');
   assert.match(await page.locator('#render-duration').innerText(),/2\.00s/);
   await page.getByLabel('Kết thúc (giây)').fill('2');
-  assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true);
+  assert.equal(await submitExport.isDisabled(),true);
   await page.getByLabel('Kết thúc (giây)').fill('5');
+  await exportDialog.getByRole('button',{name:'Đóng',exact:true}).click();
   if (!process.env.STUDIO_PREVIEW_ONLY) {
     await openTab('Media');
-    await page.getByRole('button',{name:'Gỡ nhạc'}).click();
+    await page.locator('.inspector').getByRole('button',{name:'Gỡ nhạc'}).click();
     assert.equal(await slider.getAttribute('max'),'179');
     assert.equal(await page.locator('.stage video').evaluate(el=>el.muted),false);
     async function save(name) {
       const response=page.waitForResponse(r=>r.url().endsWith('/api/render') && r.request().method()==='POST',{timeout:360_000});
       const download=page.waitForEvent('download',{timeout:360_000});
-      await page.getByRole('button',{name:'Xuất MP4',exact:true}).click();
+      await submitExport.click();
       const result=await response;
       if (!result.ok()) throw Error(`Export HTTP ${result.status()}: ${await result.text()}`);
       const file=join(scratch,name);
@@ -114,17 +129,20 @@ try {
     function meta(file) {
       return JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',file],{encoding:'utf8'})).streams;
     }
+    await exportButton.click();
     const part=await save('part.mp4');
     const rangeStreams=meta(part);
     assert.equal(rangeStreams.find(stream=>stream.codec_type==='video').nb_frames,'60');
-    const pixel=execFileSync('ffmpeg',['-v','error','-ss','0.5','-i',part,'-vf','crop=2:2:10:10,scale=1:1,format=rgb24','-frames:v','1','-f','rawvideo','-']);
+    const pixel=execFileSync('ffmpeg',['-v','error','-ss','0.5','-i',part,'-vf','crop=2:2:960:320,scale=1:1,format=rgb24','-frames:v','1','-f','rawvideo','-']);
     assert.ok(pixel[2]>pixel[0]+90,`First exported scene should be blue, got RGB ${[...pixel]}`);
     const vol=execFileSync('ffmpeg',['-v','error','-i',part,'-f','s16le','-ac','1','-ar','8000','-']);
     assert.ok(vol.some(x=>x!==0),'Video soundtrack should be preserved');
-    await page.getByLabel('Phạm vi xuất').selectOption('all');
+
     await page.locator('#audio-file').setInputFiles(audio);
-    await page.locator('.filename').getByText('long-track.mp3',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'Gỡ video'}).click();
+    await page.locator('.inspector .filename').getByText('long-track.mp3',{exact:true}).waitFor();
+    await page.locator('.inspector').getByRole('button',{name:'Gỡ video'}).click();
+    await exportButton.click();
+    await exportDialog.getByLabel('Phạm vi xuất').selectOption('all');
     const full=await save('full.mp4');
     assert.equal(meta(full).find(stream=>stream.codec_type==='video').nb_frames,'960');
     console.log('Actual MP4s verified: selected blue section (60 frames, original video audio) and full long track (960 frames).');
@@ -139,7 +157,7 @@ try {
   const markButton=sync.getByRole('button',{name:'Đóng dấu từ',exact:true});
   assert.ok((await markButton.boundingBox()).height>=44);
   assert.equal(await page.getByRole('tab',{name:'Canh từ',selected:true}).count(),1);
-  assert.equal(await page.getByRole('tabpanel').count(),1);
+  assert.equal(await page.locator('.inspector-tabs').getByRole('tabpanel').count(),1);
   await page.setViewportSize({width:320,height:740});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   console.log('Video-follow highlighting/seek, locked timing, video loading and 320px responsive layout verified.');

@@ -123,6 +123,49 @@ test('a project file is rejected when it is not a valid project', () => {
   assert.throws(() => editor.parseProjectFile(JSON.stringify({version: 1, width: 800, height: 600, durationInFrames: 300, cues: []})), /Project không hợp lệ/);
   assert.throws(() => editor.serializeProject({project: {width: 720, height: 1280, durationInFrames: 300, cues: [{text: 'một hai', start: 1, words: [{text: 'một', start: 1}]}]}}), /Số từ không khớp/);
   const minimal = editor.parseProjectFile(JSON.stringify({version: 1, width: 720, height: 1280, durationInFrames: 300, cues: [{text: 'một hai', start: 1, words: [{text: 'một', start: 1}, {text: 'hai', start: 2}]}]}));
-  assert.deepEqual(minimal.media, {audio: null, video: null});
+  assert.equal(minimal.media.audio, undefined);
+  assert.equal(minimal.media.video, undefined);
   assert.equal(minimal.renderRange, undefined);
+});
+
+test('legacy media field states are distinguished: omitted, null, and explicit name', () => {
+  const base = {version: 1, width: 720, height: 1280, durationInFrames: 300, cues: [{text: 'một hai', start: 1, words: [{text: 'một', start: 1}, {text: 'hai', start: 2}]}]};
+  // Omitted media field (legacy v1): both fields stay undefined.
+  const omitted = editor.parseProjectFile(JSON.stringify(base));
+  assert.equal(omitted.media.audio, undefined);
+  assert.equal(omitted.media.video, undefined);
+  // Explicit null: both fields are null (intentional removal).
+  const explicitNull = editor.parseProjectFile(JSON.stringify({...base, media: {audio: null, video: null}}));
+  assert.equal(explicitNull.media.audio, null);
+  assert.equal(explicitNull.media.video, null);
+  // Explicit names: a set name is kept, an omitted sibling stays undefined.
+  const explicit = editor.parseProjectFile(JSON.stringify({...base, media: {audio: 'remain.mp3'}}));
+  assert.equal(explicit.media.audio, 'remain.mp3');
+  assert.equal(explicit.media.video, undefined);
+});
+
+test('invalid media containers are rejected rather than treated as legacy omission', () => {
+  const base = {version: 1, width: 720, height: 1280, durationInFrames: 300, cues: cues()};
+  for (const media of [null, 123, 0, true, false, '', 'song.mp3', [], [{audio: 'song.mp3'}]]) {
+    assert.throws(
+      () => editor.parseProjectFile(JSON.stringify({...base, media})),
+      /media/i,
+      `media: ${JSON.stringify(media)} must be an object when present`,
+    );
+  }
+  assert.deepEqual(editor.parseProjectFile(JSON.stringify({...base, media: {}})).media,
+    {audio: undefined, video: undefined});
+});
+
+test('invalid media field types are rejected instead of becoming removal requests', () => {
+  const base = {version: 1, width: 720, height: 1280, durationInFrames: 300, cues: cues()};
+  for (const kind of ['audio', 'video']) {
+    for (const value of [123, 0, true, false, {}, [], ['song.mp3']]) {
+      assert.throws(
+        () => editor.parseProjectFile(JSON.stringify({...base, media: {[kind]: value}})),
+        /media/i,
+        `${kind}: ${JSON.stringify(value)} must not silently remove an attachment`,
+      );
+    }
+  }
 });

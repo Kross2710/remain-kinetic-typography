@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 const project = await import('../project.mjs').catch(e => {if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; return {};});
+const {serializeProject} = await import('../editor.mjs');
 const input = '[00:02.50]Trời ơi\n[00:00.50]<00:00.50>Một <00:01.00>hai';
 
 test('LRC and enhanced LRC keep line and word timing in order', () => {
@@ -105,4 +106,32 @@ test('export validates bounded render data and strips extra keys', () => {
   assert.deepEqual(project.validateProject({...p,cues:[]}).cues,[]);
   assert.throws(() => project.validateProject({...p,cues:[...p.cues].reverse()}));
   assert.throws(() => project.validateProject({...p,cues:[{text:'wrong',start:0,words:[{text:'different',start:0}]}]}));
+});
+
+test('legacyTimelineLength preserves retained media when another source requires relink', () => {
+  // Missing audio (90f stored) + retained 360f video must stay >= 360f so serialization passes.
+  assert.equal(project.legacyTimelineLength({videoSeconds: 12, missingMedia: true, storedLength: 90}), 360);
+  // Missing video (90f stored) + retained 270f audio must stay >= 270f.
+  assert.equal(project.legacyTimelineLength({audioSeconds: 9, missingMedia: true, storedLength: 90}), 270);
+  // Longer stored timeline (450f) with shorter retained video (360f) keeps 450f.
+  assert.equal(project.legacyTimelineLength({videoSeconds: 12, missingMedia: true, storedLength: 450}), 450);
+  // Both missing keeps stored length (90f or 450f).
+  assert.equal(project.legacyTimelineLength({missingMedia: true, storedLength: 90}), 90);
+  assert.equal(project.legacyTimelineLength({missingMedia: true, storedLength: 450}), 450);
+  // No missing media uses normal timelineLength (or DEMO_SECONDS = 900 when empty).
+  assert.equal(project.legacyTimelineLength({audioSeconds: 9, videoSeconds: 12, missingMedia: false, storedLength: 90}), 360);
+  assert.equal(project.legacyTimelineLength({missingMedia: false, storedLength: 90}), 900);
+
+  const length = project.legacyTimelineLength({videoSeconds: 12, missingMedia: true, storedLength: 90});
+  const videoDurationInFrames = project.timelineLength(null, 12);
+  const serialized = JSON.parse(serializeProject({
+    project: {
+      width: 1280, height: 720, durationInFrames: length, videoDurationInFrames,
+      cues: project.importLyrics('[00:00.00]Keep both', 3),
+    },
+    media: {audio: 'missing.wav', video: 'p12-video.mp4'},
+  }));
+  assert.equal(serialized.durationInFrames, 360);
+  assert.equal(serialized.videoDurationInFrames, 360);
+  assert.deepEqual(serialized.media, {audio: 'missing.wav', video: 'p12-video.mp4'});
 });

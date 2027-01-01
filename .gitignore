@@ -20,3 +20,6 @@ export/node_modules/
 export/out/
 export/frames/
 remotion/node_modules
+
+# Phase 3 design-system verification artifacts (isolated shots, regenerable)
+.studio-isolation/

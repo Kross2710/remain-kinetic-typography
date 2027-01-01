@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {startStudioServer} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const ff=(args,input)=>execFileSync('ffmpeg',['-v','error','-threads','1',...args],{input,maxBuffer:16*1024*1024});
 const scratch=await mkdtemp(join(tmpdir(),'remain-perspective-studio-'));
@@ -20,8 +21,10 @@ try {
   const page=await browser.newPage({viewport:{width:1440,height:900},acceptDownloads:true});
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await waitBootstrap(page,'ready');
   const btn=name=>page.getByRole('button',{name,exact:true});
-  const tab=name=>page.getByRole('tab',{name,exact:true});
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true});
   await btn('Project video mới').click();
   await page.locator('#video-clips-file').setInputFiles([a,b]);
   await page.waitForFunction(()=>document.querySelector('#timeline')?.max==='44');
@@ -33,9 +36,9 @@ try {
   await btn('Áp dụng lời').click();
   await page.getByRole('button',{name:/^Tua đến dòng 1: Wall/}).click();
   await tab('Hiệu ứng').click();
-  await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('classic');
-  await btn('Gắn vào clip').click();
-  await btn('Căn phối cảnh dòng').click();
+  await page.getByRole('combobox',{name:/Mẫu kiểu chữ/}).selectOption('classic');
+  await page.locator('.inspector').getByRole('button',{name:'Gắn vào clip',exact:true}).click();
+  // Selecting the timeline block already opens the perspective handles.
   const stage=page.locator('.stage > div');
   const wall=stage.locator('[aria-label="Wall"]');
   await wall.waitFor();
@@ -100,11 +103,13 @@ try {
     samples.push(locateInk(ff(['-f','image2pipe','-i','-','-vf','scale=160:90,format=rgb24','-f','rawvideo','-'],png)));
   }
   assert.equal(await motion(),after);
-  await page.getByRole('combobox',{name:/Phạm vi xuất/}).selectOption('range');
-  await page.getByLabel('Bắt đầu (giây)').fill('0.9666666667');
-  await page.getByLabel('Kết thúc (giây)').fill('1.0333333333');
-  const download=page.waitForEvent('download',{timeout:100_000});
   await btn('Xuất MP4').click();
+  const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+  await exportDialog.getByRole('combobox',{name:/Phạm vi xuất/}).selectOption('range');
+  await exportDialog.getByLabel('Bắt đầu (giây)').fill('0.9666666667');
+  await exportDialog.getByLabel('Kết thúc (giây)').fill('1.0333333333');
+  const download=page.waitForEvent('download',{timeout:100_000});
+  await exportDialog.getByRole('button',{name:'Xuất MP4',exact:true}).click();
   const file=await (await download).path();
   const raw=ff(['-i',file,'-vf','scale=160:90,format=rgb24','-an','-f','rawvideo','-']);
   const stride=160*90*3;
