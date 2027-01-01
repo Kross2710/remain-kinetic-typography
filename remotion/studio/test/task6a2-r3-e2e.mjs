@@ -351,42 +351,61 @@ const cases = {
     assert.ok(superseded(saved).includes('audio'),'relinked audio lost F5b supersede provenance');
     assert.ok(superseded(saved).includes('video'),'null removal marker lost F5b supersede provenance');
   },
-  // S10: a stale persisted job id must not touch the render API — MP4 export is
-  // live (6A.3-B.2) but render-job restoration stays disabled until B.3, so the
-  // stored id remains inert across boot.
+  // S10 (B.3 reconciliation): a stored job id is only inert when the bootstrap
+  // is not READY or the id is malformed. A valid id reattaches after READY —
+  // status poll only, never POST — and a 404 settles honestly and forgets it.
   async 'S10-stale-job'({p,context,origin}) {
-    await context.addInitScript(()=>sessionStorage.setItem('remain-studio-v2-job-id','stale-r3-job'));
+    const key='remain-studio-v2-job-id';
+    await p.evaluate(key=>sessionStorage.setItem(key,'../evil'),key);
     const renderRequests=[]; const downloads=[];
     p.on('request',r=>{if(r.url().includes('/api/render'))renderRequests.push(`${r.method()} ${r.url()}`);});
     p.on('download',d=>downloads.push(d.suggestedFilename()));
     await begin(p,origin);
     await p.waitForTimeout(2500);
-    const progressCount=await p.locator('.render-progress').count();
-    const lostCount=await p.getByText('Render đã mất',{exact:false}).count();
-    const jobId=await p.evaluate(()=>sessionStorage.getItem('remain-studio-v2-job-id'));
     const errors=[];
-    soft(errors,()=>assert.deepEqual(renderRequests,[],'stale job id triggered render API traffic'));
-    soft(errors,()=>assert.equal(progressCount,0,'stale job id showed render progress'));
-    soft(errors,()=>assert.equal(lostCount,0,'stale job id produced a lost-render error'));
-    soft(errors,()=>assert.equal(jobId,'stale-r3-job',
-      'job id was consumed by an ungated restoration'));
+    const storedId = await p.evaluate(key=>sessionStorage.getItem(key),key);
+    soft(errors,()=>assert.deepEqual(renderRequests,[],'a malformed job id triggered render API traffic'));
+    soft(errors,()=>assert.equal(storedId,null,
+      'a malformed job id was not cleared'));
+    // Valid id: reattach after READY, one status poll, real-server 404, forgotten.
+    await p.evaluate(key=>sessionStorage.setItem(key,'stale-r3-job'),key);
+    await p.reload();
+    await waitBootstrap(p,'ready',12000);
+    await p.waitForFunction(()=>!!document.querySelector('footer [role="alert"]'),null,{timeout:12000});
+    const alert=await p.locator('footer [role="alert"]').textContent();
+    const progressCount=await p.locator('.render-progress').count();
+    soft(errors,()=>assert.ok(alert.includes('Render đã mất vì Studio khởi động lại'),
+      `404 reattachment did not surface the restart-loss notice (got: ${alert})`));
+    soft(errors,()=>assert.deepEqual(renderRequests,['GET '+origin+'/api/render/jobs/stale-r3-job'],
+      'reattachment must issue exactly one status poll and no POST /api/render'));
+    soft(errors,()=>assert.equal(progressCount,0,'a spent 404 job must not show render progress'));
+    const settledId = await p.evaluate(key=>sessionStorage.getItem(key),key);
+    soft(errors,()=>assert.equal(settledId,null,
+      'a settled 404 reattachment must forget the job id'));
     soft(errors,()=>assert.deepEqual(downloads,[],'stale job id triggered a download'));
     report(errors);
   },
-  // S10 across reload: neither boot may resume a persisted job id.
+  // S10 across reload (B.3): the first boot reattaches, settles the 404 and
+  // forgets the id; the second boot must issue zero render requests.
   async 'S10-reload'({p,context,origin}) {
-    await context.addInitScript(()=>sessionStorage.setItem('remain-studio-v2-job-id','stale-r3-job'));
+    const key='remain-studio-v2-job-id';
+    await p.evaluate(key=>sessionStorage.setItem(key,'stale-r3-job'),key);
     const renderRequests=[];
     p.on('request',r=>{if(r.url().includes('/api/render'))renderRequests.push(`${r.method()} ${r.url()}`);});
     await begin(p,origin);
+    await p.waitForFunction(()=>!!document.querySelector('footer [role="alert"]'),null,{timeout:12000});
+    const callsAfterFirstBoot=renderRequests.length;
     await p.reload();
     await waitBootstrap(p,'ready',12000);
     await p.waitForTimeout(2000);
-    const jobId=await p.evaluate(()=>sessionStorage.getItem('remain-studio-v2-job-id'));
+    const jobId=await p.evaluate(key=>sessionStorage.getItem(key),key);
     const errors=[];
-    soft(errors,()=>assert.deepEqual(renderRequests,[],'a persisted job id triggered render API traffic across reload'));
-    soft(errors,()=>assert.equal(jobId,'stale-r3-job',
-      'job id was consumed by an ungated restoration across reload'));
+    soft(errors,()=>assert.equal(callsAfterFirstBoot,1,
+      'the first boot must reattach with exactly one status poll'));
+    soft(errors,()=>assert.deepEqual(renderRequests.slice(callsAfterFirstBoot),[],
+      'a forgotten job id triggered render API traffic across reload'));
+    soft(errors,()=>assert.equal(jobId,null,
+      'the job id must stay forgotten across reload'));
     report(errors);
   },
 };

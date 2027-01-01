@@ -803,36 +803,41 @@ const SCENARIOS = {
   },
 
   // §3 a render job id can never belong to a replaced document. The stale id is planted BEFORE
-  // the first bootstrap and must stay inert across a reload: MP4 export is live (6A.3-B.2) but
-  // render-job restoration stays disabled until B.3, so the boot gate must never let it touch
-  // the render API, and the import must clear it. Zero render requests, no export dialog, no
-  // progress UI at every checkpoint.
+  // the first bootstrap. B.3 restoration is now active on BOOTSTRAP_READY: a valid-format stale
+  // id is polled once, the real server 404s (restart loss), and the authorized 404 path forgets
+  // the id with the restart-loss error — still zero POST /api/render, no export dialog, no
+  // progress UI at every checkpoint; the later import keeps the id absent.
   async 'stale-render-job-inert'(p,origin) {
     const renders = [];
-    p.on('request',request => {if (request.url().includes('/api/render')) renders.push(request.url());});
+    p.on('request',request => {if (request.url().includes('/api/render')) renders.push({method:request.method(),url:request.url()});});
     await openSeedPage(p,origin);
     await p.evaluate(() => window.sessionStorage.setItem('remain-studio-v2-job-id','stale-job-6a3a'));
     await seedDoc(p,DOC_A);
-    await open(p,origin); // bootstrap #1 sees the stale id
-    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),'stale-job-6a3a',
-      'the stale job id is still there before any import');
+    await open(p,origin); // bootstrap #1 sees the stale id; restoration polls it
+    await waitFooter(p,'Render đã mất vì Studio khởi động lại.');
+    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),null,
+      'the authorized 404 path forgets the stale job id');
+    assert.deepEqual(renders.filter(r => r.method === 'POST'),[],'no POST render request for a stale job id');
+    assert.ok(renders.every(r => r.method === 'GET' && r.url.endsWith('/jobs/stale-job-6a3a')),
+      'restoration polls only the stale job id');
     assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog for a stale job id');
     assert.equal(await p.locator('.render-progress').count(),0,'no render progress for a stale job id');
-    assert.deepEqual(renders,[],'bootstrap #1 made no render API call');
     await p.reload();
-    await waitBootstrap(p,'ready'); // bootstrap #2 sees the stale id again
-    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),'stale-job-6a3a',
-      'the stale job id survives a reload');
+    await waitBootstrap(p,'ready'); // bootstrap #2 sees no id — silent
+    const settledRenders = renders.length;
+    await p.waitForTimeout(1200);
+    assert.equal(renders.length,settledRenders,'a forgotten id stays silent across reload');
+    assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),null,
+      'the stale job id stays forgotten');
     assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog after reload');
     assert.equal(await p.locator('.render-progress').count(),0,'no render progress after reload');
-    assert.deepEqual(renders,[],'bootstrap #2 made no render API call');
     const before = await idle(p,'seeded + idle');
     await importProject(p,jsonFile(oracle(DOC_B),'job.json'));
     await waitFooter(p,'Đã nạp');
-    await changed(p,before,'import clears the job id');
+    await changed(p,before,'import keeps the job id absent');
     assert.equal(await p.evaluate(() => window.sessionStorage.getItem('remain-studio-v2-job-id')),null,
-      'the import clears the stale job id');
-    assert.deepEqual(renders,[],'no render API call from a stale job id');
+      'the import keeps the job id absent');
+    assert.deepEqual(renders.filter(r => r.method === 'POST'),[],'no POST render request from a stale job id');
     assert.equal(await p.locator('[role="dialog"]').count(),0,'no export dialog after import');
     assert.equal(await p.locator('.render-progress').count(),0,'no render progress after import');
   },

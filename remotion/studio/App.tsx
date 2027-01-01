@@ -139,8 +139,9 @@ const EMPTY_SECTIONS:SongSection[]=[];
  * Task 6A.2: the ordinary runtime is V2. The V1 file-import/export and V1 effect-editor
  * paths are kept only as compatibility/rollback reference and stay unreachable: 6A.3-A
  * introduced project-file I/O on the canonical V2 document through `V2_PROJECT_FILE_IO_ENABLED`
- * below, and 6A.3-B.2 introduced native MP4 export through `V2_MP4_EXPORT_ENABLED` below.
- * Render-job restoration stays disabled until B.3.
+ * below, 6A.3-B.2 introduced native MP4 export through `V2_MP4_EXPORT_ENABLED` below, and
+ * 6A.3-B.3 introduced render-job restoration through `V2_RENDER_JOB_RESTORATION_ENABLED` below.
+ * Restoration is deliberately independent of the legacy flag — it never couples into V1 paths.
  */
 const V1_LEGACY_UI_ENABLED: boolean = false;
 /**
@@ -153,9 +154,17 @@ const V2_PROJECT_FILE_IO_ENABLED: boolean = true;
  * Task 6A.3-B.2: native V2 MP4 export. The dialog submits one immutable B.1 snapshot
  * (`export-snapshot.mjs`) of the committed document and its bindings to the existing
  * render API — no second renderer, dialog architecture or output option. Render-job
- * restoration after reload stays disabled until B.3 and is not gated by this flag.
+ * restoration lives behind its own flag below and is not gated by this flag.
  */
 const V2_MP4_EXPORT_ENABLED: boolean = true;
+/**
+ * Task 6A.3-B.3: reattach an already-admitted render job after a page reload using
+ * the existing sessionStorage job-id contract. Restoration only polls/cancels/claims
+ * that job — it never re-submits the project (`POST /api/render`).
+ */
+const V2_RENDER_JOB_RESTORATION_ENABLED: boolean = true;
+/** Server job ids are randomUUID(); anything else read from storage is rejected pre-network. */
+const SAFE_JOB_ID: RegExp = /^[A-Za-z0-9-]+$/;
 type RenderJob={phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null};
 type RenderJobResponse={id:string;status:string;phase:string;progress:number;renderedFrames:number|null;totalFrames:number|null;etaMs:number|null;error?:string};
 const PHASE_LABEL:Record<string,string>={upload:'Đang tải project lên máy chủ',prepare:'Đang chuẩn bị nhạc và video',bundle:'Đang đóng gói bundle',render:'Đang render khung hình',encoding:'Đang render và mã hoá khung hình',muxing:'Đang ghép âm thanh',upscale:'Đang nâng độ phân giải',validate:'Đang kiểm tra video',publish:'Đang xuất video',done:'Hoàn tất',cancelled:'Đã huỷ render',failed:'Render thất bại'};
@@ -256,6 +265,9 @@ export default function Studio() {
   // Task 6A.3-B.2: synchronous re-entry guard. Repeated clicks in the same tick
   // are checked before any await, so a second submission can never be admitted.
   const exportBusy=useRef(false);
+  // Task 6A.3-B.3: stop handle for the actively watched job, so an unmount can
+  // end polling cleanly without forgetting an in-flight server job (R07).
+  const stopWatch=useRef<null|(()=>void)>(null);
   const sessionDb=useRef<IDBDatabase|null>(null);
   const [sessionReady,setSessionReady]=useState(false);
   const restoredView=useRef<View|null>(null);
@@ -1064,8 +1076,10 @@ export default function Studio() {
     const stop=()=>{
       stopped=true;
       window.clearInterval(interval);
+      if(stopWatch.current===stop)stopWatch.current=null;
       if(watchingJobId.current===id)watchingJobId.current=null;
     };
+    stopWatch.current=stop;
     const isOwner=()=>!stopped && activeJobId.current===id && watchingJobId.current===id;
     const tick=async()=>{
       if(!isOwner()){stop();return;}
@@ -1087,6 +1101,10 @@ export default function Studio() {
     const interval=window.setInterval(tick,700);
     void tick();
   }));
+  // Task 6A.3-B.3 (R07): an unmount/reload mid-render ends polling cleanly —
+  // the stored job id is deliberately NOT forgotten, because the server job is
+  // still running and the next boot must be able to reattach to it.
+  useEffect(()=>()=>{stopWatch.current?.();},[]);
   function cancelRender() {
     const id=watchingJobId.current;
     if(id){
@@ -1177,8 +1195,9 @@ export default function Studio() {
       if(!started.ok){const body=await started.json().catch(()=>({}));throw Error(body.error || `Không gửi được project (HTTP ${started.status}).`);}
       const {jobId}=await started.json();
       activeJobId.current=jobId;
-      // The id is the only handle to a render that outlives this page. Restoration
-      // stays disabled until B.3, so a reload never picks this id back up.
+      // The id is the only handle to a render that outlives this page. After a
+      // reload, B.3 restoration reattaches to it via the stored id — it never
+      // re-submits the project.
       rememberJobIdV2(jobId);
       setExportOpen(false);
       const finished=await watchRenderJob(jobId);
@@ -1201,15 +1220,22 @@ export default function Studio() {
     const a=document.createElement('a');a.href=url;a.download=name??(renderRange?'remain-studio-segment.mp4':'remain-studio.mp4');a.click();
     window.setTimeout(()=>URL.revokeObjectURL(url),60000);
   });
-  // A render that was still running when the page went away is running on the
-  // server; the job id kept in sessionStorage is enough to pick the bar back up
-  // and take the video once it lands.
+  // Task 6A.3-B.3: a render that was still running when the page went away is
+  // running on the server; the job id kept in sessionStorage is enough to pick
+  // the bar back up and take the video once it lands. Restoration runs only
+  // after a clean BOOTSTRAP_READY boot, validates the stored id before any
+  // network request, and never re-submits the project — poll, cancel and
+  // single-use file claim only.
   const resumeRenderJob=useEffectEvent(async (id:string)=>{
-    setBusy(true);
-    setExportOpen(false);
+    if(!SAFE_JOB_ID.test(id)){forgetJobIdV2();return;}
+    if(exportBusy.current)return;
+    exportBusy.current=true;
     // The reattached id has to be the cancel target too: the button appears
     // because the job is busy, so it must be able to stop that job.
     activeJobId.current=id;
+    setError('');setExportError('');setNotice('');
+    setBusy(true);
+    setExportOpen(false);
     setRenderJob({phase:'prepare',progress:0,renderedFrames:null,totalFrames:null,etaMs:null});
     try {
       const finished=await watchRenderJob(id);
@@ -1217,7 +1243,7 @@ export default function Studio() {
       else if(finished.status==='cancelled'){setError('');setNotice('Render đã bị huỷ.');}
       else setError(finished.error || 'Render đã mất.');
     } catch(e){setError(errText(e));}
-    finally {watchingJobId.current=null;activeJobId.current=null;forgetJobIdV2();setRenderJob(null);setBusy(false);}
+    finally {exportBusy.current=false;watchingJobId.current=null;activeJobId.current=null;forgetJobIdV2();setRenderJob(null);setBusy(false);}
   });
 
   // Task 6A.2: restores the authoritative V2 session. The stored document is the only
@@ -1543,11 +1569,16 @@ export default function Studio() {
       setBootstrapState(BOOTSTRAP_READY);
       setSessionReady(true);
       setSessionSavedAt(outcome.snapshot?.record.savedAt ?? null);
-      // MP4 render job restoration stays disabled until Task 6A.3-B.3: the export
-      // capability is live (6A.3-B.2) behind its own flag, but a persisted job id
-      // must never reach the render API on boot until restoration is accepted.
-      const jobId=readJobIdV2();
-      if(V1_LEGACY_UI_ENABLED && jobId && !isCancelled())void resumeRenderJob(jobId);
+      // Task 6A.3-B.3: reattach an already-admitted job after a clean READY boot
+      // only — never in LOADING/CONSENT/MIGRATING/FAILED, never while cancelled,
+      // never while migration was declined. Restoration polls/cancels/claims the
+      // stored job; it never posts a render. Invalid ids are cleared pre-network
+      // with zero requests inside resumeRenderJob.
+      if(V2_RENDER_JOB_RESTORATION_ENABLED&&!isCancelled()&&!migrationDeclined){
+        const jobId=readJobIdV2();
+        // `!==null` keeps an empty stored value in play so the validator clears it.
+        if(jobId!==null)void resumeRenderJob(jobId);
+      }
     } catch(error){
       sessionRestoring.current=false;
       if(!isCancelled()){

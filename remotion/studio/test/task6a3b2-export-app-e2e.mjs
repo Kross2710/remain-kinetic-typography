@@ -992,20 +992,35 @@ const SCENARIOS = {
     assert.equal(await exportTrigger(p).isEnabled(),true);
   },
 
-  // §13 case 17: restoration stays disabled — a stale job id seeded in sessionStorage
-  // survives a reload untouched and never triggers a poll or a submission.
+  // §13 case 17 (B.3 reconciliation): a valid remembered job id reattaches after
+  // READY — exactly one status poll, never a submission. The 404 loss settles
+  // honestly and forgets the id, so the second reload is silent; a malformed id
+  // stays inert (cleared, zero requests).
   'case-17-no-restoration-after-reload': async (p,origin,stub) => {
     await openSeedPage(p,origin);
     await seedDoc(p,DOC_SIMPLE);
     await p.evaluate(() => sessionStorage.setItem('remain-studio-v2-job-id','job-stale-6a3b2'));
     await p.goto(origin);
     await waitBootstrap(p,'ready');
-    // The seeded session is already durable; no user action happens in this case.
     await idle(p);
-    assert.equal(stub.calls(),0,'a stale job id must not poll or submit anything');
-    assert.equal(await p.evaluate(() => sessionStorage.getItem('remain-studio-v2-job-id')),
-      'job-stale-6a3b2','the stale id is neither consumed nor cleared while restoration is disabled');
+    assert.deepEqual(stub.posts,[],'restoration must never POST /api/render');
+    assert.deepEqual(stub.polls,['job-stale-6a3b2'],'the valid id must reattach with exactly one status poll');
+    await waitFooter(p,'Render đã mất vì Studio khởi động lại. Hãy xuất lại.');
+    assert.equal(await p.evaluate(() => sessionStorage.getItem('remain-studio-v2-job-id')),null,
+      'a 404 loss must forget the spent id');
     assert.equal(await exportTrigger(p).isEnabled(),true);
+    const callsAfterFirstBoot = stub.calls();
+    await p.reload();
+    await waitBootstrap(p,'ready');
+    await idle(p);
+    assert.equal(stub.calls(),callsAfterFirstBoot,'the second reload must issue zero render requests');
+    await p.evaluate(() => sessionStorage.setItem('remain-studio-v2-job-id','../evil'));
+    await p.reload();
+    await waitBootstrap(p,'ready');
+    await idle(p);
+    assert.equal(stub.calls(),callsAfterFirstBoot,'a malformed id must issue zero render requests');
+    assert.equal(await p.evaluate(() => sessionStorage.getItem('remain-studio-v2-job-id')),null,
+      'a malformed id must be cleared');
   },
 
   // §13 case 18: ordinary editing and persistence keep working with export enabled —
