@@ -28,3 +28,6 @@
 @media (pointer:coarse) {
   .video-edit-controls :is(button,select,input[type=number]) {min-height:44px;}
 }
+@media (max-width:780px) {
+  .video-edit-controls :is(button,select,input[type=number]) {min-height:44px;}
+}
