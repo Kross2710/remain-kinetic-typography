@@ -62,7 +62,7 @@ try {
   await page.waitForTimeout(900); // Debounced session save must finish before reload.
   await page.reload();
   await bars.first().waitFor();
-  await page.getByRole('tab', {name: 'Media', exact: true}).click();
+  await page.locator('.inspector-tabs').getByRole('tab', {name: 'Media', exact: true}).click();
   const silent = Buffer.from(wav);
   silent.fill(0, 44);
   await page.locator('#audio-file').setInputFiles({name: 'silence.wav', mimeType: 'audio/wav', buffer: silent});
@@ -70,7 +70,7 @@ try {
   await bars.first().waitFor();
   assert.ok((await bars.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height))).every(height => height <= 4),
     'Replacement clears the old peaks and analyzes only the new silent source');
-  await page.getByRole('button', {name: 'Gỡ nhạc'}).click();
+  await page.locator('.inspector').getByRole('button', {name: 'Gỡ nhạc'}).click();
   assert.equal(await bars.count(), 0, 'Removing audio cancels and clears peaks');
   const video = execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=30:d=2',
     '-f','lavfi','-i','sine=frequency=600:duration=2','-map','0:v','-map','1:a',

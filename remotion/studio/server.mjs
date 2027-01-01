@@ -12,6 +12,7 @@ import {fileURLToPath} from 'node:url';
 import express from 'express';
 import {assertMasterAvcConfig} from './master-avc.mjs';
 import {FPS, MAX_SECONDS, clipCues, validateProject} from './project.mjs';
+import {validateProjectV2} from './project-v2.mjs';
 import {clipSpans, videoTrackFrames} from './video-track.mjs';
 const host = '127.0.0.1';
 const serverFile = fileURLToPath(import.meta.url);
@@ -96,6 +97,33 @@ class JobBudgetTimeout extends RequestError {
   }
 }
 
+function validateRenderProject(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new RequestError(400, 'The project is invalid.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new RequestError(400, 'The project is invalid.');
+  }
+  if (parsed.version === 2) {
+    try {
+      return validateProjectV2(parsed);
+    } catch (error) {
+      throw new RequestError(400, error?.message || 'The project is invalid.');
+    }
+  }
+  if (parsed.version === undefined || parsed.version === 1) {
+    try {
+      return validateProject(parsed);
+    } catch {
+      throw new RequestError(400, 'The project is invalid.');
+    }
+  }
+  throw new RequestError(400, `Unsupported project version: ${String(parsed.version)}.`);
+}
+
 async function parseUpload(req, res) {
   if (!req.is('multipart/form-data')) {
     throw new RequestError(415, 'Send the project as multipart form data.');
@@ -133,12 +161,7 @@ async function parseUpload(req, res) {
   }
   const rawProject = form.get('project');
   if (typeof rawProject !== 'string') throw new RequestError(400, 'A JSON project is required.');
-  let project;
-  try {
-    project = validateProject(JSON.parse(rawProject));
-  } catch {
-    throw new RequestError(400, 'The project is invalid.');
-  }
+  let project = validateRenderProject(rawProject);
   const audio = form.get('audio');
   if (audio !== null && !(audio instanceof File)) {
     throw new RequestError(400, 'Audio must be uploaded as a file.');
@@ -163,7 +186,10 @@ async function parseUpload(req, res) {
         // A saved envelope may extend past the track to retain editable cues.
         // For the composition, use the same visible timeline as preview.
         const duration = trackFrames / FPS;
-        project = {...project, durationInFrames: trackFrames, cues: project.effect?.preset==='web-match'?clipCues(project.cues,duration):project.cues,
+        const isWebMatch = project.version === 2
+          ? project.style.strategy === 'web-match'
+          : project.effect?.preset === 'web-match';
+        project = {...project, durationInFrames: trackFrames, cues: isWebMatch ? clipCues(project.cues, duration) : project.cues,
           sections: project.sections?.filter(section => section.start < duration)};
       }
     }

@@ -122,10 +122,16 @@ export function useWaveform(audio:AudioSource|null,view:View,viewportWidth:numbe
     if (!src || end <= start) {setAnalysis(null);return;}
     const controller=new AbortController();
     setAnalysis(null);
-    void sampleTile(src,start,end,controller.signal).then(({peaks,envelope})=>{
-      if (!controller.signal.aborted && peaks.length) setAnalysis({src,start,end,peaks,envelope});
-    }).catch(()=>{ /* Unsupported codec / seek / autoplay: keep a plain media clip. */ });
-    return ()=>controller.abort();
+    // Panel drags change the visible window every frame; debounce the decode
+    // kickoff (~220ms of window stability) so rapid resizes never spawn
+    // overlapping sampleTile runs, while setAnalysis(null) above keeps the
+    // geometry-driven bar clearing immediate. Cleanup aborts in-flight work.
+    const timer=setTimeout(()=>{
+      void sampleTile(src,start,end,controller.signal).then(({peaks,envelope})=>{
+        if (!controller.signal.aborted && peaks.length) setAnalysis({src,start,end,peaks,envelope});
+      }).catch(()=>{ /* Unsupported codec / seek / autoplay: keep a plain media clip. */ });
+    },220);
+    return ()=>{clearTimeout(timer);controller.abort();};
   },[src,start,end]);
   return useMemo(()=>analysis && analysis.src===src && analysis.start===start && analysis.end===end
     ? {bars:visibleWaveform(analysis.peaks,{start,end},view,viewportWidth),envelope:analysis.envelope}

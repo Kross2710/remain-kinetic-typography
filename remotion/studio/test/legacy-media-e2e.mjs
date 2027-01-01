@@ -80,7 +80,8 @@ await test('legacy JSON preserves intentional media semantics in both preview en
         const evidence={preset,scenario:scenario.name,url:base};
         try {
           await page.goto(base);
-          const tab=name=>page.getByRole('tab',{name,exact:true}).click();
+          // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+          const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
           const slider=page.getByRole('slider',{name:'Vị trí timeline'});
           const project={version:1,width:1280,height:720,durationInFrames:90,cues:[{text:'Keep both',start:0,words:[{text:'Keep',start:0},{text:'both',start:1}]}],effect:PRESETS[preset]};
           const load=async(value,name)=>{
@@ -148,11 +149,27 @@ await test('legacy JSON preserves intentional media semantics in both preview en
           }
           if(keep.length<2)await page.waitForFunction(({keep,urls})=>['audio','video'].filter(kind=>!keep.includes(kind)).every(kind=>window.p12Revocations.some(entry=>entry.url===urls[kind])),{keep,urls});
           const requiresRelink=!scenario.invalid&&['audio','video'].some(kind=>typeof scenario.media?.[kind]==='string'&&!keep.includes(kind));
-          assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),requiresRelink,'Only mismatched names should require relinking before export');
+          // 6A.3-B.2: the trigger is always live; readiness is reported inside the
+          // dialog — an actionable missing-media error blocks submit, a ready project enables it.
+          const exportTrigger=page.getByRole('button',{name:'Xuất MP4',exact:true});
+          const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});
+          const exportSubmit=exportDialog.getByRole('button',{name:'Xuất MP4',exact:true});
+          assert.equal(await exportTrigger.isDisabled(),false,'The export trigger stays live even when relinking is required');
+          await exportTrigger.click();
+          await exportDialog.waitFor();
+          if(requiresRelink){
+            await exportDialog.getByText(/Thiếu media/).waitFor();
+            assert.equal(await exportSubmit.isDisabled(),true,'Missing media blocks submit with an actionable error');
+          }else{
+            await exportDialog.getByText('Sẵn sàng xuất MP4.').waitFor();
+            assert.equal(await exportSubmit.isEnabled(),true,'A ready project enables submit');
+          }
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
           await tab('Media');
-          for(const kind of ['audio','video'])assert.equal(await page.locator('.filename').filter({hasText:names[kind]}).count(),keep.includes(kind)?1:0);
+          for(const kind of ['audio','video'])assert.equal(await page.locator('.inspector .filename').filter({hasText:names[kind]}).count(),keep.includes(kind)?1:0);
           if(!scenario.invalid)for(const kind of ['audio','video'])if(typeof scenario.media?.[kind]==='string'&&!keep.includes(kind)) {
-            await page.getByText(new RegExp(`Thiếu ${kind==='audio'?'nhạc':'video'}:`)).waitFor();
+            await page.locator('.inspector').getByText(new RegExp(`Thiếu ${kind==='audio'?'nhạc':'video'}:`)).waitFor();
           }
           await tab('Project');
           const downloaded=page.waitForEvent('download');
@@ -168,12 +185,20 @@ await test('legacy JSON preserves intentional media semantics in both preview en
             await load(persisted,'reloaded-short.json');
             await page.getByText('Đã nạp reloaded-short.json',{exact:false}).waitFor();
             assert.equal(Number(await slider.getAttribute('max')),359,'Reloading saved short-mismatch JSON preserves retained video length');
-            assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),true,'Missing audio still blocks export after reload');
+            await exportTrigger.click();
+            await exportDialog.getByText(/Thiếu media/).waitFor();
+            assert.equal(await exportSubmit.isDisabled(),true,'Missing audio still blocks submit after reload');
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
             await tab('Media');
             await page.locator('#audio-file').setInputFiles({name:scenario.media.audio,mimeType:'audio/wav',buffer:await readFile(join(out,names.audio))});
             await page.getByText('Đã nạp nhạc.',{exact:true}).waitFor();
             assert.equal(Number(await slider.getAttribute('max')),359);
-            assert.equal(await page.getByRole('button',{name:'Xuất MP4',exact:true}).isDisabled(),false,'Exact-name relink restores export readiness');
+            await exportTrigger.click();
+            await exportDialog.getByText('Sẵn sàng xuất MP4.').waitFor();
+            assert.equal(await exportSubmit.isEnabled(),true,'Exact-name relink restores submit readiness');
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
           }
           evidence.revocations=await page.evaluate(()=>window.p12Revocations);
           assert.deepEqual(evidence.revocations.filter(entry=>entry.inUse),[],'Never revoke a media URL still used by either preview document');

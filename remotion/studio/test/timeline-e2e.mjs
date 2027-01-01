@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {startStudioServer} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const server = await startStudioServer({port: 0, dev: true, bindHost: '127.0.0.1'});
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -15,9 +16,10 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
+  await waitBootstrap(page, 'ready');
   // This test exercises the legacy ripple, which is still used by Web Match.
   await page.getByRole('tab',{name:'Hiệu ứng',exact:true}).click();
-  await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('web-match');
+  await page.getByRole('combobox',{name:/Mẫu kiểu chữ/}).selectOption('web-match');
   await page.getByRole('tab',{name:'Canh từ',exact:true}).click();
   const slider = page.getByRole('slider', {name: 'Vị trí timeline'});
   const viewport = page.locator('.timeline-viewport');
@@ -90,9 +92,17 @@ try {
   assert.equal(await snap.isChecked(),false,'snap defaults off');
   await snap.check();
   const snapBox=await cueTwo.boundingBox();
+  // Phase 4: the timeline is now a full-width bottom panel, so pxPerSec at fit
+  // zoom changed with the wider strip (and the 8px snap tolerance shrank in time);
+  // the old hardcoded +29px drag no longer lands near the 6.00s grid. Derive
+  // pxPerSec from two adjacent cue positions (dòng 2 @ 5s, dòng 3 @ 12s) and drag
+  // 1s minus 4px so the raw position sits just off the grid — snap must pull it
+  // back to 6.00s, preserving the original behavioral assertion.
+  const snapThree=await page.getByRole('button',{name:/^Tua đến dòng 3:/}).boundingBox();
+  const pxPerSec=(snapThree.x-snapBox.x)/7;
   await page.mouse.move(snapBox.x+snapBox.width/2,snapBox.y+snapBox.height/2);
   await page.mouse.down();
-  await page.mouse.move(snapBox.x+snapBox.width/2+29,snapBox.y+snapBox.height/2,{steps:4});
+  await page.mouse.move(snapBox.x+snapBox.width/2+pxPerSec-4,snapBox.y+snapBox.height/2,{steps:4});
   await page.mouse.up();
   assert.match(await cueTwo.getAttribute('title'),/6\.00s/,'seconds grid snaps the moved cue');
   await snap.uncheck();
@@ -118,7 +128,10 @@ try {
   await viewport.evaluate(el => { el.scrollLeft = el.scrollWidth; });
   await late.waitFor();
   const after = await getLanePositions();
-  assert.equal(after.length, 4);
+  // V2 keeps the background-effect lanes mounted even under the Web Match
+  // strategy (timedBackgroundAvailable=Boolean(v2)||!webMatch), so the viewport
+  // holds ruler + video + audio + lyric + 2 background rows.
+  assert.equal(after.length, 6);
   assert.ok(after[0] < before[0]);
   assert.ok(after.every((x, i) => x - before[i] === after[0] - before[0]), 'All tracks and ruler pan together');
   await late.click();
@@ -154,6 +167,7 @@ try {
   }, undefined, {timeout: 3000});
   const mobile = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   await mobile.goto(base);
+  await waitBootstrap(mobile, 'ready');
   await mobile.getByRole('button', {name: 'Vừa khung'}).click();
   await mobile.locator('.timeline-ruler').tap({position: {x: 150, y: 22}});
   const mobileValue = Number(await mobile.getByRole('slider', {name: 'Vị trí timeline'}).inputValue());

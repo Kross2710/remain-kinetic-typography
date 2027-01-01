@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const scratch=await mkdtemp(join(tmpdir(),'remain-effects-'));
 let browser;
@@ -15,10 +16,12 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(process.env.STUDIO_TEST_URL ?? 'http://127.0.0.1:4317');
-  const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+  await waitBootstrap(page,'ready');
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const openTab = name => page.locator('.inspector-tabs').getByRole('tab',{name,exact:true}).click();
   await openTab('Hiệu ứng');
   const effects=page.getByRole('region',{name:'Hiệu ứng chữ'});
-  const preset=effects.getByLabel('Preset chữ');
+  const preset=effects.getByLabel('Mẫu kiểu chữ');
   const scope=effects.getByLabel('Phạm vi hiệu ứng');
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const lyrics=page.locator('[data-lyric-preset]');
@@ -27,9 +30,9 @@ try {
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'whisper');
   await preset.selectOption('classic');
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'classic');
-  await preset.selectOption('aurora');
+  // V2 has no line-scope template: the line override below is the font only,
+  // and the project template switches to aurora once the override is verified.
   await scope.selectOption('line');
-  await preset.selectOption('classic');
   await effects.getByLabel('Font chữ').selectOption('mono');
   await openTab('Canh từ');
   await page.locator('.words button').first().click();
@@ -40,6 +43,11 @@ try {
   await effects.getByLabel('Font chữ').selectOption('sans');
   assert.equal(await lyrics.getAttribute('data-lyric-preset'),'classic');
   assert.match(await lyrics.evaluate(el=>el.style.fontFamily),/Courier/);
+  await preset.selectOption('aurora');
+  assert.equal(await lyrics.getAttribute('data-lyric-preset'),'aurora');
+  // V2 template switches reset slots atomically (aurora defaults to serif);
+  // re-set the project-scope font so the saved state keeps sans on aurora.
+  await effects.getByLabel('Font chữ').selectOption('sans');
   await effects.getByLabel('Hiện thanh Verse/Chorus trong video').check();
   await slider.fill('0');
   await effects.getByRole('button',{name:'Thêm đoạn tại playhead'}).click();
@@ -86,9 +94,10 @@ try {
   await (await saved).saveAs(path);
   const project=JSON.parse(await readFile(path,'utf8'));
   assert.deepEqual(project.sections,[{start:0,kind:'verse'},{start:5,kind:'chorus'},{start:221/30,kind:'pre-chorus'}]);
-  assert.equal(project.cues[0].effect.font,'mono');
+  assert.equal(project.cues[0].styleOverride.typography.font,'mono');
   assert.equal(project.cues[0].words[0].emphasis,true);
-  assert.equal(project.effect.font,'sans');
+  assert.equal(project.style.typography.font,'sans');
+  assert.equal(project.style.templateId,'aurora');
   await openTab('Hiệu ứng');
   await preset.selectOption('classic');
   await openTab('Project');

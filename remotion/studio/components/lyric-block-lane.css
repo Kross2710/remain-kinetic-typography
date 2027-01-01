@@ -2,12 +2,12 @@
   position: absolute;
   inset-block: 1px;
   min-width: 0;
-  --block-edge: #b48bb7;
-  --block-fill: #3d2941;
+  --block-edge: var(--muted);
+  --block-fill: var(--hover);
 }
 .lyric-block-lane .lyric-block[data-kind="scene"] {
-  --block-edge: #75b9cd;
-  --block-fill: #223d48;
+  --block-edge: var(--subtle);
+  --block-fill: var(--control);
 }
 .lyric-block-lane[data-mixed] .lyric-block[data-kind="scene"] { bottom: calc(50% + 1px); }
 .lyric-block-lane[data-mixed] .lyric-block[data-kind="song"] { top: calc(50% + 1px); }
@@ -28,7 +28,7 @@
   background: var(--block-fill);
   box-shadow: inset 0 0 0 1px var(--block-edge);
 }
-.lyric-block-lane .lyric-block-body[data-complete] { box-shadow: inset 0 0 0 1px #79ae95, inset 0 -3px var(--block-edge); }
+.lyric-block-lane .lyric-block-body[data-complete] { box-shadow: inset 0 0 0 1px var(--success), inset 0 -3px var(--block-edge); }
 .lyric-block-lane .lyric-block-name {
   overflow: hidden;
   text-overflow: ellipsis;

@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {ensureBrowser} from '@remotion/renderer';
 import {chromium} from 'playwright-core';
 import {startStudioServer} from '../server.mjs';
+import {waitBootstrap} from './v2-session-fixture.mjs';
 
 const server=await startStudioServer({port:0,bindHost:'127.0.0.1',dev:true});
 let browser;
@@ -13,8 +14,10 @@ try {
   page.setDefaultTimeout(8000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await waitBootstrap(page,'ready');
   const button=name=>page.getByRole('button',{name,exact:true});
-  const tab=name=>page.getByRole('tab',{name,exact:true});
+  // Phase 5: scoped to the Inspector tablist — the Library dock has its own category tabs.
+  const tab=name=>page.locator('.inspector-tabs').getByRole('tab',{name,exact:true});
   const stage=page.locator('.stage > div');
   const slider=page.getByRole('slider',{name:'Vị trí timeline'});
   const lyric=stage.locator('[data-preview-lyric="0"] [data-word-active]').first();
@@ -66,7 +69,7 @@ try {
   await button('Làm lại').click();
   await stage.locator('[data-preview-lyric]').waitFor({state:'detached'});
   await tab('Hiệu ứng').click();
-  await page.getByRole('combobox',{name:/Preset chữ/}).selectOption('classic');
+  await page.getByRole('combobox',{name:/Mẫu kiểu chữ/}).selectOption('classic');
   await tab('Project').click();
   await button('Xuất MP4').click();
   const exportDialog=page.getByRole('dialog',{name:'Thiết lập xuất video'});

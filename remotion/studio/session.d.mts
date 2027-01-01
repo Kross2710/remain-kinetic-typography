@@ -7,7 +7,7 @@ export type StoredMedia = MediaRef & {blob: Blob; version?: string};
 export type MediaInput = Partial<Record<MediaKind, StoredMedia | null>> | null | undefined;
 // The record mirrors the project file: media is recorded by name only, the
 // blobs live beside it in the media store.
-export type MediaSnapshot = {audio: string | null; video: string | null};
+export type MediaSnapshot = {audio?: string | null; video?: string | null};
 export type SessionRecord = {version: number; json: string; savedAt: number | null; view: View | null; media: MediaSnapshot};
 export type SessionSnapshot = {record: SessionRecord; media: {audio: StoredMedia | null; video: StoredMedia | null}; clips: Record<string, StoredMedia>; writeId: string | null};
 export type SaveOutcome = {committed: boolean; writeId: string | null; quotaExceeded: boolean; failedKinds: MediaKind[]; record: SessionRecord};

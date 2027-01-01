@@ -30,7 +30,18 @@ try {
       revoke(url);
     };
     window.storedClipNames=()=>new Promise((resolve,reject)=>{
-      const open=indexedDB.open('remain-studio');
+      // R4: the V2 app persists clip blobs to remain-studio-v2 (session-v2.mjs
+      // never writes legacy remain-studio). Open with DB_VERSION_V2 so a fresh
+      // profile is created WITH its object stores before the transaction runs;
+      // opening without a version on a profile whose store is missing throws
+      // NotFoundError and the resulting rejected evaluate hangs this
+      // unbounded page.evaluate.
+      const open=indexedDB.open('remain-studio-v2',1);
+      open.onupgradeneeded=()=>{
+        const db=open.result;
+        if(!db.objectStoreNames.contains('session'))db.createObjectStore('session');
+        if(!db.objectStoreNames.contains('media'))db.createObjectStore('media');
+      };
       open.onerror=()=>reject(open.error);
       open.onsuccess=()=>{
         const db=open.result;
@@ -44,7 +55,13 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  const button=(name,target=page)=>target.getByRole('button',{name,exact:true});
+  // R4: match accessible names as substrings so any 'Xuất MP4…' control counts; the
+  // live topbar trigger (6A.3-B.2) is the expected single occurrence per page, and
+  // the render-request tripwire below detects any accidental export activity.
+  const renders=[];
+  const trackRenders=target=>target.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/render'))renders.push(request.url());});
+  trackRenders(page);
+  const button=(name,target=page)=>target.getByRole('button',{name:new RegExp(name)});
   const importClip=(file,target=page)=>target.locator('#video-clips-file').setInputFiles(file);
   const playable=async (target=page)=>{
     const media=await target.waitForFunction(()=>{
@@ -88,12 +105,15 @@ try {
   assert.deepEqual(await page.evaluate(url=>window.revokedVideos.filter(entry=>entry.url===url),redUrl),[{url:redUrl,inUse:false}]);
   await page.reload();
   const restoredBlue=await playable();
-  assert.equal(await button('Xuất MP4').isEnabled(),true);
+  // R4: MP4 export is live in the V2 runtime (6A.3-B.2): the trigger is present
+  // exactly once per page, inert until used — this suite never renders.
+  assert.equal(await button('Xuất MP4').count(),1);assert.equal(renders.length,0);assert.equal(await page.locator('[data-video-media-id]').count(),0);
 
   // The origin has one durable project, but a second tab replacing it must
   // neither break this tab's player nor let a stale, unedited tab erase it on hide.
   const second=await context.newPage();
   second.on('pageerror',error=>errors.push(error.message));
+  trackRenders(second);
   await second.goto(page.url());
   const secondBlue=await playable(second);
   second.once('dialog',dialog=>dialog.accept());
@@ -116,17 +136,21 @@ try {
     };
   });
   await importClip(blue,second);
-  await second.getByRole('tab',{name:'Project',exact:true}).click();
+  await second.locator('.inspector-tabs').getByRole('tab',{name:'Project',exact:true}).click();
   await second.getByText(/Không lưu được media/).waitFor();
-  assert.equal(await button('Xuất MP4',second).isEnabled(),true);
+  // R4: the export trigger is present and inert (no render request yet); no
+  // relink input yet because the rejected blob is still attached to the live clip.
+  assert.equal(await button('Xuất MP4',second).count(),1);assert.equal(renders.length,0);assert.equal(await second.locator('[data-video-media-id]').count(),0);
   await saved(['red.mp4'],second);
   await second.reload();
   await second.locator('.video-edit-clip-select').filter({hasText:'blue.mp4'}).click();
-  assert.equal(await button('Xuất MP4',second).isDisabled(),true);
+  // R4: after reload the saved clip is marked missing, so the relink control
+  // appears (exactly one); the export trigger stays present and inert.
+  assert.equal(await button('Xuất MP4',second).count(),1);assert.equal(renders.length,0);assert.equal(await second.locator('[data-video-media-id]').count(),1);
   await second.locator('[data-video-media-id]').setInputFiles(blue);
   await second.locator('[data-video-media-id]').waitFor({state:'detached'});
   await saved(['blue.mp4','red.mp4'],second);
-  assert.equal(await button('Xuất MP4',second).isEnabled(),true);
+  assert.equal(await button('Xuất MP4',second).count(),1);assert.equal(renders.length,0);assert.equal(await second.locator('[data-video-media-id]').count(),0);
 
   assert.deepEqual(errors,[]);
   console.log('Verified playable Undo/Redo, orphan blob removal, safe URL revocation, reload, same-origin tab isolation, and quota/relink.');

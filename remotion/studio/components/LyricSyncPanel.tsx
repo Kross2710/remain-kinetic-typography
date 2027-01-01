@@ -61,13 +61,13 @@ export function LyricSyncPanel({panelRef,cues,line,selectedWord,liveLine,liveWor
       <div className="min-w-0 rounded-md border border-border bg-background px-2.5 py-2">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <span aria-hidden="true" className={cn('size-1.5 rounded-full',playing?'bg-[#9cd4ba]':'bg-muted-foreground')}/>
+            <span aria-hidden="true" className={cn('size-1.5 rounded-full',playing?'bg-success':'bg-muted-foreground')}/>
             {playing?'Đang phát':'Vị trí video'}
           </span>
           <span className="truncate text-xs tabular-nums text-muted-foreground">{current?`Dòng ${liveLine+1}/${cues.length}`:'Chưa tới lời'}</span>
         </div>
         <p className="mt-1 line-clamp-2 wrap-anywhere text-sm" data-sync-preview={current ? 'active' : 'waiting'}>
-          {current ? current.words.map((w,i)=><span key={i} className={i===liveWord?'font-semibold text-[#9cd4ba]':undefined}>{i>0?' ':''}{w.text}</span>) : 'Tua hoặc phát để xem lời tại vị trí hiện tại.'}
+          {current ? current.words.map((w,i)=><span key={i} className={i===liveWord?'font-semibold text-success':undefined}>{i>0?' ':''}{w.text}</span>) : 'Tua hoặc phát để xem lời tại vị trí hiện tại.'}
         </p>
       </div>
 
@@ -104,10 +104,10 @@ export function LyricSyncPanel({panelRef,cues,line,selectedWord,liveLine,liveWor
           const isLive=line===liveLine && i===liveWord;
           return <Button type="button" key={i} size="sm" variant="outline" onClick={()=>onWord(i)}
             aria-current={isLive?'time':undefined} aria-pressed={i===selectedWord} data-sync-focus={i===inViewWord?'':undefined} data-confirmed={w.confirmed?'true':undefined}
-            className="h-auto min-h-[44px] max-w-full gap-1.5 px-2 py-1.5 whitespace-normal min-[781px]:min-h-9 aria-pressed:border-primary aria-pressed:bg-[#483120] aria-pressed:text-[#ffd89d] aria-[current=time]:border-[#6b9d86] aria-[current=time]:text-[#b9e4d0] aria-[current=time]:aria-pressed:border-primary">
+            className="h-auto min-h-[44px] max-w-full gap-1.5 px-2 py-1.5 whitespace-normal min-[781px]:min-h-9 aria-pressed:border-primary aria-pressed:bg-hover aria-pressed:text-foreground aria-[current=time]:border-success aria-[current=time]:text-success aria-[current=time]:aria-pressed:border-primary">
             <span className="min-w-0 wrap-anywhere text-left">{w.text}</span>
             <small className="shrink-0 tabular-nums">{seconds(w.start)}</small>
-            {w.confirmed && <span aria-hidden="true" className="text-[#9cd4ba]">✓</span>}
+            {w.confirmed && <span aria-hidden="true" className="text-success">✓</span>}
           </Button>;
         })}
       </div>

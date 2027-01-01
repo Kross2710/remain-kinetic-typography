@@ -26,7 +26,7 @@ try{
   let loads=0;
   const load=async p=>{
     const name=`bugbot-${++loads}.json`;
-    await page.getByRole('tab',{name:'Project',exact:true}).click();
+    await page.locator('.inspector-tabs').getByRole('tab',{name:'Project',exact:true}).click();
     await page.locator('#project-file').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});
     await page.getByText(`Đã nạp ${name}`,{exact:false}).waitFor();
   };

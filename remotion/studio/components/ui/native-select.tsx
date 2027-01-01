@@ -8,7 +8,11 @@ export function NativeSelect({className, ...props}: Omit<ComponentProps<'select'
       <select
         data-slot="native-select"
         className={cn(
-          'min-h-[44px] w-full min-w-0 appearance-none truncate rounded-md border border-input bg-secondary py-2 pr-9 pl-3 text-base text-secondary-foreground shadow-xs transition-shadow outline-none md:text-sm',
+          // 44px touch target on mobile (px arbitrary value: the 14px root font
+          // scales rem utilities to 87.5%, so min-h-11 would compute to 38.5px),
+          // compact ~32px control from the desktop breakpoint up — same pattern
+          // as TabsTrigger.
+          'min-h-[44px] min-[781px]:min-h-9 w-full min-w-0 appearance-none truncate rounded-md border border-input bg-secondary py-2 pr-9 pl-3 text-base text-secondary-foreground shadow-xs transition-shadow outline-none md:text-sm',
           'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed',
           'aria-invalid:border-destructive aria-invalid:ring-destructive/20',
           className,

@@ -1,0 +1,92 @@
+/* Phase 5: Library dock component styles.
+   Imported by LibraryDock.tsx, so — like video-lane.css — these rules are
+   UNLAYERED and intentionally win over studio.css (layer base) and Tailwind
+   utilities (layer utilities) for the properties they set. Every selector is
+   scoped under `.library` so nothing leaks into the Inspector, Timeline, or
+   the rest of the app. Tokens come from studio.css :root / theme.css aliases;
+   no new colors are introduced. */
+
+/* ---- desktop shell: icon nav row + independently scrolling content ---- */
+@media(min-width:781px){
+  .library .library-tabs{flex:1;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr)}
+  .library .library-tabs>[role=tabpanel]{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+  /* sticky category header pinned inside the scroll container */
+  .library .library-header{position:sticky;top:0;z-index:2;background:var(--panel)}
+}
+
+/* ---- mobile: the dock is one stacked block; the document scrolls ---- */
+@media(max-width:780px){
+  .library{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+}
+
+/* ---- category nav (icon rail; labels live in title/aria-label) ---- */
+.library .library-nav{gap:2px;padding:4px 6px;border-bottom:1px solid var(--line)}
+.library .library-nav-trigger{flex:1 1 0;min-width:0;min-height:36px;border:0;border-radius:4px;background:transparent;color:var(--muted)}
+.library .library-nav-trigger:hover{background:var(--hover);color:var(--ink)}
+.library .library-nav-trigger[data-state=active]{background:var(--hover);color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
+@media(max-width:780px){
+  .library .library-nav-trigger{min-height:44px}
+}
+
+/* ---- sticky category header ---- */
+.library .library-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 13px 7px}
+.library .library-header h3{margin:0;font:600 13px/1.2 var(--text-font);color:var(--ink)}
+.library .library-header .subtle{flex:none}
+
+/* ---- shared name/meta/action rows ---- */
+.library .library-row{display:flex;align-items:center;gap:8px;min-width:0}
+.library .library-row>.filename{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.library .library-row-meta{flex:none;font:10px/1.2 var(--mono);color:var(--subtle);white-space:nowrap}
+.library .library-row-actions{flex:none;display:flex;align-items:center;gap:6px}
+
+/* ---- lists ---- */
+.library .library-list{list-style:none;margin:0;padding:0;display:grid;gap:6px;min-width:0}
+.library .library-clip-row{padding:5px 0;border-bottom:1px solid var(--line)}
+.library .library-clip-row:last-child{border-bottom:0}
+
+/* ---- lyrics cue list ---- */
+.library .library-section-label{font:10px/1.2 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--subtle)}
+.library .library-cue{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--ink);text-align:left}
+.library .library-cue:hover{background:var(--hover)}
+.library .library-cue[data-selected]{background:var(--control);border-color:var(--input-line)}
+.library .library-cue-index{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border-radius:3px;background:var(--control);color:var(--muted);font:10px/1 var(--mono)}
+.library .library-cue[data-live] .library-cue-index{background:var(--accent);color:var(--workspace)}
+.library .library-cue-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.library .library-cue-meta{flex:none;font:10px/1.2 var(--mono);color:var(--subtle);white-space:nowrap}
+
+/* ---- template cards (static metadata previews; no live Players) ---- */
+.library .library-template-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+@media(min-width:781px){
+  .library .library-template-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+}
+.library .library-template-card{display:grid;gap:6px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--control)}
+.library .library-template-card[data-active]{border-color:var(--accent)}
+.library .library-template-preview{display:flex;align-items:center;justify-content:center;min-height:64px;padding:6px 8px;background:var(--well);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.library .library-template-preview[data-position=bottom]{align-items:flex-end}
+.library .library-template-card[data-strategy=web-match] .library-template-preview{border-style:dashed}
+.library .library-template-sample{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.library .library-template-foot{display:flex;align-items:center;gap:6px;min-width:0}
+.library .library-template-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;color:var(--ink)}
+.library .library-swatch{flex:none;width:12px;height:12px;border-radius:3px;border:1px solid var(--line)}
+.library .library-template-card[data-strategy=web-match] .badge{border-style:dashed}
+
+/* ---- effects catalog (read-only V2 registry groups) ---- */
+.library .library-effect-group{display:grid;gap:6px;margin-top:12px;min-width:0}
+.library .library-effect-title{margin:0;font:10px/1.2 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--subtle)}
+.library .library-effect{display:grid;gap:3px;min-width:0;padding:7px 8px;border:1px solid var(--line);border-radius:4px;background:var(--control)}
+.library .library-effect-head{display:flex;align-items:center;gap:6px;min-width:0}
+.library .library-effect-name{font-size:12px;font-weight:600;color:var(--ink)}
+.library .library-effect-category{margin-left:auto;flex:none;font:10px/1.2 var(--mono);color:var(--subtle)}
+.library .library-effect-desc{margin:0;font-size:11px;color:var(--muted)}
+.library .library-effect-channels{margin:0;font:10px/1.3 var(--mono);color:var(--subtle)}
+.library .library-effect-tags{display:flex;flex-wrap:wrap;gap:4px}
+.library .chip{display:inline-flex;align-items:center;padding:2px 7px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-size:10px;line-height:1.5;color:var(--muted)}
+.library .chip-hook{border-color:var(--input-line);color:var(--ink)}
+.library .chip-preview{border-style:dashed;color:var(--subtle)}
+/* functional background rows reuse .library-row */
+.library .library-effect-insert{padding:5px 0;border-bottom:1px solid var(--line)}
+.library .library-effect-insert .library-effect-name{flex:none}
+.library .library-effect-insert-desc{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- project actions ---- */
+.library .library-project-actions{display:flex;flex-wrap:wrap;gap:8px}
