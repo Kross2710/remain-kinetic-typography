@@ -1887,9 +1887,13 @@ export default function Studio() {
         {style?<EffectsPanelV2 style={style} resolved={resolvedCue} lineOverride={cueV2?.styleOverride} lineLabel={cueV2?`Dòng ${line+1}: ${cueV2.text}`:undefined}
           hook={cueV2?.hook} onToggleHook={toggleHook} emphasisWord={emphasisWord?.text} emphasized={emphasisWord?.emphasis===true} onEmphasis={toggleEmphasis}
           onStyle={(patch,scope)=>scope==='project'?editV2({type:'updateProjectStyle',patch}):editV2({type:'updateCueStyleOverride',cueIndex:line,patch})}
-          onEntranceParams={(value,scope)=>scope==='project'
-            ?editV2({type:'updateProjectStyle',patch:{effects:{entrance:value}}})
-            :editV2({type:'updateCueStyleOverride',cueIndex:line,patch:{effects:{entrance:value}}})}
+          onProjectMeta={patch=>editV2({type:'updateProjectStyle',patch})}
+          onFlowParticipation={value=>value==='inherit'
+            ?editV2({type:'resetCueOverridePath',cueIndex:line,path:['flowParticipation']})
+            :editV2({type:'updateCueStyleOverride',cueIndex:line,patch:{flowParticipation:value}})}
+          onSlotParams={(slot,value,scope)=>scope==='project'
+            ?editV2({type:'updateProjectStyle',patch:{effects:{[slot]:value}}})
+            :editV2({type:'updateCueStyleOverride',cueIndex:line,patch:{effects:{[slot]:value}}})}
           templateCustomized={templateCustomized} onApplyTemplate={applyTemplate} onResetTemplate={()=>editV2({type:'resetProjectToTemplate'})}
           onStage={id=>changeSlot('stage',id,'project')} onProjectEffect={(slot,id)=>changeSlot(slot,id,'project')} onLineEffect={(slot,id)=>changeSlot(slot,id,'line')}
           onProjectHookEntrance={id=>changeSlot('entrance',id==='default'?'fallback':id,'project',true)} onLineHookEntrance={id=>changeSlot('entrance',id,'line',true)}
