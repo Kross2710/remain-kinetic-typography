@@ -132,7 +132,7 @@ Captured baseline PNGs (stored outside git in the conversation scratch directory
 | **Phase 6A.1** | Canonical V2 editor + preview behind an isolated dev path | **Complete** (`7a55be3`) — [studio-v2-task-6a1-report.md](./studio-v2-task-6a1-report.md) |
 | **Phase 6A.2** | Ordinary-runtime V2 activation, gated V1→V2 migration consent, isolated session persistence | **Complete** (`b9e141f`) — [studio-v2-task-6a2-report.md](./studio-v2-task-6a2-report.md) · R1–R4 in §§14–17; independently accepted and closed by Phase 6A.3-C final acceptance ([studio-v2-task-6a3c-report.md](./studio-v2-task-6a3c-report.md), published `a8396ce`) |
 | **Phase 6A.3** | Project-file import/export and MP4 integration in the ordinary runtime | **Complete** (6A.3-A → B.1 → B.2+R1 → B.3+polish, published `a8396ce`; final integration acceptance 6A.3-C) — [studio-v2-task-6a3c-report.md](./studio-v2-task-6a3c-report.md) |
-| **Phase 6B** | Center Preview & Contextual Collapsible Composable Inspector | Pending |
+| **Phase 6B** | Center Preview & Contextual Collapsible Composable Inspector | Planned (awaiting authorization) — [studio-v2-phase-6b-plan.md](./studio-v2-phase-6b-plan.md) |
 | **Phase 7** | Multi-track Timeline polish, debounced waveform, E2E updates, and final BT.709 1080p master verification | Pending |
 
 ---
